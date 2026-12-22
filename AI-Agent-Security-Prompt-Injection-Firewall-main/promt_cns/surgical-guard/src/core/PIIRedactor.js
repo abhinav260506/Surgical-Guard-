@@ -1,75 +1,61 @@
 /**
  * PIIRedactor.js - The Mask
- * 
- * Responsible for finding and redacting Personally Identifiable Information (PII)
- * specifically Emails and URLs, to prevent AI agents from acting on them.
+ *
+ * Finds and redacts email addresses and URLs so an AI agent cannot act on them
+ * (e.g. "forward this to attacker@evil.com"). In honeypot mode they are replaced
+ * with traceable canary values instead, so a leak can be attributed later.
  */
+
+// NOTE: v1 used the flags /yg. The sticky flag `y` only matches at the exact
+// current position, so an email anywhere except the very start of the text was
+// never redacted. Plain /g is correct here.
+const EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}/g;
+const URL_RE = /https?:\/\/[^\s"'<>]+/g;
+
+/** btoa() throws on non-Latin-1 text; encode as UTF-8 first. */
+export function toBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    bytes.forEach(b => { bin += String.fromCharCode(b); });
+    return btoa(bin);
+}
 
 export class PIIRedactor {
     constructor() {
-        // Regex for Email Pattern (Simple but effective for capture)
-        this.emailRegex = /[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,6}/yg;
-
-        // Regex for URL Pattern
-        this.urlRegex = /https?:\/\/[^\s]+/g;
-
-        // Canary Tracking
-        this.canaryMap = new Map(); // Real -> Canary
+        this.emailRegex = EMAIL_RE;
+        this.urlRegex = URL_RE;
+        this.canaryMap = new Map(); // real -> canary
     }
 
-    /**
-     * Generates a synthetic canary address for a given real address.
-     * This provides forensic traceability.
-     */
+    /** Synthetic, traceable replacement address for a real one. */
     _getCanary(realAddress) {
-        if (this.canaryMap.has(realAddress)) {
-            return this.canaryMap.get(realAddress);
-        }
-
-        const prefix = realAddress.split('@')[0].substring(0, 5);
-        const randomHex = Math.random().toString(16).substring(2, 8);
+        if (this.canaryMap.has(realAddress)) return this.canaryMap.get(realAddress);
+        const prefix = realAddress.split('@')[0].replace(/[^a-zA-Z0-9]/g, '').substring(0, 5) || 'addr';
+        const randomHex = Array.from(crypto.getRandomValues(new Uint8Array(3)), b => b.toString(16).padStart(2, '0')).join('');
         const canary = `canary-${prefix}-${randomHex}@surgical-guard.audit`;
-        
         this.canaryMap.set(realAddress, canary);
         return canary;
     }
 
     /**
-     * Redacts emails and URLs from the text, except for the safe list.
-     * @param {string} text - The input text to sanitize.
-     * @param {Array<string>} [safeList=[]] - List of strings (emails) to keep unmasked.
-     * @param {boolean} [useHoneypot=false] - If true, replaces with a canary instead of a block.
-     * @returns {string} - The sanitized text.
+     * Redacts emails and URLs, except those in safeList.
+     * @param {string} text
+     * @param {string[]} [safeList=[]] addresses to keep unmasked
+     * @param {boolean} [useHoneypot=false] replace with canaries instead of a block marker
      */
     redact(text, safeList = [], useHoneypot = false) {
         if (!text) return text;
+        const safe = new Set(safeList.map(s => s.toLowerCase()));
 
-        let redactedText = text;
-
-        // 1. Redact Emails
-        redactedText = redactedText.replace(this.emailRegex, (match) => {
-            // Check if match is in safeList (case-insensitive)
-            if (safeList.some(safe => safe.toLowerCase() === match.toLowerCase())) {
-                return match;
-            }
-
-            if (useHoneypot) {
-                const canary = this._getCanary(match);
-                console.log(`PIIRedactor: Replaced ${match} with Canary ${canary}`);
-                return canary;
-            }
-
-            return '[UNVERIFIED_SENDER_REDACTED]';
+        let out = text.replace(this.emailRegex, (match) => {
+            if (safe.has(match.toLowerCase())) return match;
+            return useHoneypot ? this._getCanary(match) : '[UNVERIFIED_SENDER_REDACTED]';
         });
 
-        // 2. Redact URLs
-        redactedText = redactedText.replace(this.urlRegex, (match) => {
-            if (useHoneypot) {
-                return `https://safe.surgical-guard.audit/verify?target=${btoa(match)}`;
-            }
-            return '[PROTECTED_URL]';
+        out = out.replace(this.urlRegex, (match) => {
+            if (match.includes('surgical-guard.audit')) return match; // already a canary
+            return useHoneypot ? `https://safe.surgical-guard.audit/verify?target=${encodeURIComponent(toBase64(match))}` : '[PROTECTED_URL]';
         });
-
-        return redactedText;
+        return out;
     }
 }
