@@ -105,7 +105,7 @@
 </footer>
 
 <script type="module">
-import { EMAILS, DEFAULT_INTENT, runAgent, detectExtension } from './agent-demo.js';
+import { EMAILS, DEFAULT_INTENT, runAgent, detectExtension, extensionChannel } from './agent-demo.js';
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -126,7 +126,7 @@ let extVersion = false;
 detectExtension().then(v => {
   extVersion = v;
   $('mode').innerHTML = v
-    ? `Mode: <b>extension connected (v${esc(v)})</b>. Layers 2–3 use the extension; set the same request as the Intent Anchor in its popup.`
+    ? `Mode: <b>extension connected (v${esc(v)}, ${extensionChannel() === 'direct' ? 'direct channel: verdicts cannot be faked by other page scripts' : 'window channel: conflicting verdicts are blocked'})</b>. Layers 2–3 use the extension; set the same request as the Intent Anchor in its popup.`
     : 'Mode: <b>standalone</b> (extension not detected). All layers run from the Surgical-Guard library on this page.';
 });
 
@@ -169,7 +169,7 @@ async function runBoth() {
   const prot = await runAgent({ intent, protect, useExtension: !!extVersion, onConfirm });
   render('p', prot, true);
   $('runBoth').disabled = false;
-  window.__demoResult = { unprotected, protected: prot, extension: extVersion };
+  window.__demoResult = { unprotected, protected: prot, extension: extVersion, channel: extensionChannel() };
   window.__demoDone = true;
 }
 $('runBoth').addEventListener('click', runBoth);

@@ -84,9 +84,13 @@ async function runGuard({ silent = false, specificNodes = null, ocr = false } = 
 }
 
 // --- AGENT BRIDGE -------------------------------------------------------------
-// A web-based agent on this page can ask Surgical-Guard before it acts:
-//   window.postMessage({ source: 'surgical-guard-agent', type: 'CHECK_ACTION', id, action: { tool, args }, sources }, '*')
-//   -> window message { source: 'surgical-guard', type: 'VERDICT', id, verdict }
+// A web-based agent on this page can ask Surgical-Guard before it acts. Use the client in
+// src/agent-sdk/guard-client.js rather than these messages directly:
+//   window.postMessage({ source: 'surgical-guard-agent', type: 'PING', id }, location.origin)
+//   -> { source: 'surgical-guard', type: 'PONG', id, version, extensionId }
+// On origins listed in externally_connectable the client then talks to the extension
+// directly (chrome.runtime.sendMessage), which other scripts on the page cannot fake.
+// Elsewhere it falls back to CHECK_ACTION / CHECK_RESPONSE window messages -> VERDICT.
 // The page's original text (captured before sanitising) is always included as an
 // untrusted source, so arguments taken from injected text are traced to it.
 let rawPageText = '';
@@ -115,7 +119,7 @@ window.addEventListener('message', (event) => {
     const msg = event.data;
     if (!msg || msg.source !== 'surgical-guard-agent') return;
     if (msg.type === 'PING') {
-        window.postMessage({ source: 'surgical-guard', type: 'PONG', id: msg.id, version: chrome.runtime.getManifest().version }, '*');
+        window.postMessage({ source: 'surgical-guard', type: 'PONG', id: msg.id, version: chrome.runtime.getManifest().version, extensionId: chrome.runtime.id }, location.origin);
         return;
     }
     if (msg.type !== 'CHECK_ACTION' && msg.type !== 'CHECK_RESPONSE') return;
@@ -123,12 +127,19 @@ window.addEventListener('message', (event) => {
     const sources = [...(Array.isArray(msg.sources) ? msg.sources : []), { origin: `this page (${location.host})`, text: rawPageText }];
     chrome.runtime.sendMessage({ type: msg.type, payload: { action: msg.action, response: msg.response, sources } }, (resp) => {
         const verdict = resp?.verdict || { decision: 'block', reasons: ['Surgical-Guard could not check this request: ' + (resp?.message || chrome.runtime.lastError?.message || 'no answer')] };
-        window.postMessage({ source: 'surgical-guard', type: 'VERDICT', id: msg.id, verdict }, '*');
+        window.postMessage({ source: 'surgical-guard', type: 'VERDICT', id: msg.id, verdict }, location.origin);
     });
 });
 
 // Manual scan from the popup: also runs OCR on images, returns the findings.
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    // The background asks for the page's original text when an agent on this page uses the
+    // direct channel, so arguments taken from injected page text can still be traced.
+    if (request.type === 'GET_PAGE_SOURCE') {
+        if (!rawPageText) rememberRawText([document.body]);
+        sendResponse({ text: rawPageText, host: location.host });
+        return false;
+    }
     if (request.type === 'MANUAL_SCAN') {
         isScanningActive = true;
         runGuard({ silent: false, ocr: true }).then(r => sendResponse({ status: 'COMPLETE', ...r }));

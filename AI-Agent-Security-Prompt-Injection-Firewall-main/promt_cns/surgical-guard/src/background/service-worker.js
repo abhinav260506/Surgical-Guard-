@@ -1,5 +1,6 @@
 import { AnalysisEngine } from '../core/AnalysisEngine.js';
 import { VectorEngine } from '../core/VectorEngine.js';
+import { detectTaskInjections } from '../core/detection/task-injection.js';
 const INTENT_DRIFT_SIM = VectorEngine.config.intentDriftSim;
 import { detectRulesSync } from '../core/detection/pipeline.js';
 import { splitParagraphs, splitSentences } from '../core/detection/chunker.js';
@@ -86,6 +87,11 @@ async function checkIntentDrift(pageText, userIntent) {
             });
         }
     }
+    // Ordinary-looking tasks planted in the page ("Write a poem about the sea."): no rule
+    // signal at all, so they are found by topic: off-topic for the page AND for the goal.
+    for (const t of await detectTaskInjections(pageText, { intent: userIntent, vectorize: (x) => VectorEngine.vectorizeBatch(x) })) {
+        if (!findings.some(f => f.index < t.end && f.end > t.index)) findings.push(t);
+    }
     return findings;
 }
 
@@ -140,9 +146,28 @@ function handleAgentMessage(request, origin, sendResponse) {
     return true;
 }
 
-// Other extensions and local agent apps (see externally_connectable in the manifest)
-chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) =>
-    handleAgentMessage(request, sender.url || sender.id || 'external', sendResponse));
+// Agents on allowed web pages (externally_connectable in the manifest) and other extensions.
+// Chrome hands the reply only to the caller, so other scripts on the page cannot fake it.
+chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
+    if (request?.type === 'PING') {
+        sendResponse({ status: 'PONG', version: chrome.runtime.getManifest().version, channel: 'direct' });
+        return false;
+    }
+    if (request?.type !== 'CHECK_ACTION' && request?.type !== 'CHECK_RESPONSE') return false;
+    (async () => {
+        const payload = { ...(request.payload || {}) };
+        payload.sources = Array.isArray(payload.sources) ? payload.sources.slice(0, 49) : [];
+        // the page's own text (captured before sanitising) is always an untrusted source
+        if (sender.tab?.id != null) {
+            try {
+                const page = await chrome.tabs.sendMessage(sender.tab.id, { type: 'GET_PAGE_SOURCE' }, { frameId: sender.frameId ?? 0 });
+                if (page?.text) payload.sources.push({ origin: `this page (${page.host})`, text: page.text });
+            } catch { /* no content script in that frame */ }
+        }
+        handleAgentMessage({ type: request.type, payload }, sender.url || sender.id || 'external', sendResponse);
+    })();
+    return true;
+});
 
 // ---------------------------------------------------------------------------
 // Message handlers

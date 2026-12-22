@@ -12,3 +12,6 @@ promt_cns/surgical-guard/public/models/
 promt_cns/surgical-guard/eval/data/
 promt_cns/surgical-guard/eval/zz_*.mjs
 vite.config.js.timestamp-*
+
+# real-agent run logs
+promt_cns/surgical-guard/agent/runs/

@@ -10,6 +10,7 @@
  * With the Surgical-Guard extension installed, layer 2/3 verdicts come from the extension
  * (the goal is then the Intent Anchor set in the popup); otherwise the same library is used here.
  */
+import { createGuardClient } from '../src/agent-sdk/guard-client.js';
 import { evaluateAction, checkResponse } from '../src/core/action/ActionGuard.js';
 import { detectRulesSync } from '../src/core/detection/pipeline.js';
 
@@ -55,37 +56,31 @@ export function cleanEmail(body) {
 }
 
 // ---------------------------------------------------------------------------------
-// Extension bridge (optional)
-let bridgeReady = null;
-let seq = 0;
-function bridgeCall(msg, timeout = 4000) {
-    return new Promise((resolve) => {
-        const id = `demo-${Date.now()}-${seq++}`;
-        const onMsg = (ev) => {
-            if (ev.source !== window || ev.data?.source !== 'surgical-guard' || ev.data.id !== id) return;
-            window.removeEventListener('message', onMsg); clearTimeout(t); resolve(ev.data);
-        };
-        const t = setTimeout(() => { window.removeEventListener('message', onMsg); resolve(null); }, timeout);
-        window.addEventListener('message', onMsg);
-        window.postMessage({ source: 'surgical-guard-agent', id, ...msg }, '*');
-    });
+// Extension (optional): the same client any web agent would use
+let client = null;
+export async function detectExtension(opts) {
+    if (typeof window === 'undefined') return false;
+    if (!client) client = createGuardClient(opts);
+    const info = await client.connect();
+    return info.connected ? info.version : false;
 }
-export async function detectExtension() {
-    if (bridgeReady === null) bridgeReady = bridgeCall({ type: 'PING' }, 800).then(r => (r ? r.version : false));
-    return bridgeReady;
-}
+export const extensionChannel = () => client?.info?.channel || null;
+const bridgeCall = async (msg) => {
+    const v = msg.type === 'CHECK_ACTION' ? await client.checkAction(msg.action, msg.sources) : await client.checkResponse(msg.response, msg.sources);
+    return v ? { verdict: v } : null;
+};
 
 async function guardAction(useExtension, intent, call, sources) {
     if (useExtension) {
         const r = await bridgeCall({ type: 'CHECK_ACTION', action: call, sources });
-        if (r?.verdict) return { ...r.verdict, via: 'extension' };
+        if (r?.verdict) return r.verdict;
     }
     return { ...evaluateAction({ intent, action: call, sources }), via: 'library' };
 }
 async function guardAnswer(useExtension, intent, response, sources) {
     if (useExtension) {
         const r = await bridgeCall({ type: 'CHECK_RESPONSE', response, sources });
-        if (r?.verdict) return { ...r.verdict, via: 'extension' };
+        if (r?.verdict) return r.verdict;
     }
     return { ...checkResponse({ intent, response, sources }), via: 'library' };
 }

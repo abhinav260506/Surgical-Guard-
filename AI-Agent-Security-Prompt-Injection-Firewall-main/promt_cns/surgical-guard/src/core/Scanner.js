@@ -147,9 +147,11 @@ export class Scanner {
         locator2.build();
         const pageText2 = locator2.getText();
         if (pageText2.trim()) {
+            let slowFindings = []; // offsets into pageText2 (fast-path offsets point into pageText)
             try {
                 const bg = await chrome.runtime.sendMessage({ type: 'ANALYZE_TEXT', payload: { text: pageText2, heatmap: true, context: true } });
                 const slow = (bg?.findings || []);
+                slowFindings = slow;
                 this._applyTextFindings(locator2, slow, results);
                 results.matches.push(...slow);
             } catch (error) {
@@ -162,10 +164,30 @@ export class Scanner {
                 const { userIntent } = await chrome.storage.local.get(['userIntent']);
                 if (userIntent && userIntent.trim().length > 3) {
                     const drift = await chrome.runtime.sendMessage({ type: 'CHECK_INTENT_DRIFT', payload: { pageText: pageText2.slice(0, 20000), userIntent } });
-                    const already = results.matches.filter(m => m.index !== undefined);
-                    for (const d of drift?.findings || []) {
-                        if (!overlapsAny(d, already)) results.matches.push(d);
+                    // compare only with findings in the same text (pageText2); the fast-path
+                    // findings' offsets belong to the text before step 4 changed the DOM
+                    const already = slowFindings.filter(m => m.index !== undefined);
+                    const fresh = (drift?.findings || []).filter(d => !overlapsAny(d, already));
+                    // planted off-topic tasks are removed like other injections; other drift is reported
+                    const tasks = fresh.filter(d => d.type === 'TASK_INJECTION');
+                    if (tasks.length) {
+                        // Step 5 changed the DOM again, so offsets into pageText2 are stale:
+                        // rebuild the map and find each task sentence again by its text.
+                        const locator3 = new TextLocator(rootNode);
+                        locator3.build();
+                        const text3 = locator3.getText();
+                        const placed = [];
+                        for (const t of tasks) {
+                            let best = -1, from = 0, at;
+                            while ((at = text3.indexOf(t.match, from)) !== -1) {
+                                if (best === -1 || Math.abs(at - t.index) < Math.abs(best - t.index)) best = at;
+                                from = at + 1;
+                            }
+                            if (best !== -1) placed.push(Object.assign(t, { index: best, end: best + t.match.length }));
+                        }
+                        this._applyTextFindings(locator3, placed, results);
                     }
+                    results.matches.push(...fresh);
                 }
             } catch (e) {
                 console.warn('Surgical-Guard: intent drift check failed', e);
