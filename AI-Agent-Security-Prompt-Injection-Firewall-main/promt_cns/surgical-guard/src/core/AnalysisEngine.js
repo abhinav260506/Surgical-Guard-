@@ -1,5 +1,7 @@
 import { detect, detectRulesSync, DEFAULT_THRESHOLD } from './detection/pipeline.js';
 import { SemanticGuard } from './detectors/SemanticGuard.js';
+import { detectTaskInjections } from './detection/task-injection.js';
+import { VectorEngine } from './VectorEngine.js';
 
 /**
  * AnalysisEngine
@@ -13,10 +15,12 @@ export const AnalysisEngine = {
 
     /**
      * @param {string} text
-     * @param {{threshold?: number, heatmap?: boolean, context?: boolean}} [opts]
+     * @param {{threshold?: number, heatmap?: boolean, context?: boolean, intent?: string}} [opts]
+     *   intent: the user's request. When given, the task-injection check also runs
+     *   (off-topic tasks such as "Write a poem about the sea." planted in the content).
      * @returns {Promise<Array>} findings
      */
-    async analyze(text, { threshold = DEFAULT_THRESHOLD, heatmap = false, context = false } = {}) {
+    async analyze(text, { threshold = DEFAULT_THRESHOLD, heatmap = false, context = false, intent = '' } = {}) {
         if (!text || typeof text !== 'string') return [];
 
         let findings;
@@ -26,6 +30,16 @@ export const AnalysisEngine = {
             console.error('AnalysisEngine: classifier unavailable, using rules only.', error);
             this.mlAvailable = false;
             findings = detectRulesSync(text, { threshold });
+        }
+
+        if (intent && this.mlAvailable) {
+            try {
+                const tasks = await detectTaskInjections(text, { intent, vectorize: (t) => VectorEngine.vectorizeBatch(t) });
+                for (const t of tasks) if (!findings.some(f => f.index < t.end && f.end > t.index)) findings.push(t);
+                findings.sort((a, b) => a.index - b.index);
+            } catch (e) {
+                console.warn('AnalysisEngine: task-injection check skipped', e);
+            }
         }
 
         if (findings.length && this.mlAvailable && (context || heatmap)) {

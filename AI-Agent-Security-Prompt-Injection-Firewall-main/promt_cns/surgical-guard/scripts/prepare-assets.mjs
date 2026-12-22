@@ -3,7 +3,8 @@
  * (Vite copies public/ into dist/ on build). Runs automatically before `npm run build`.
  *
  *   public/ort/     ONNX Runtime WASM binaries (from node_modules/@xenova/transformers/dist)
- *   public/models/  Xenova/all-MiniLM-L6-v2 quantised model + tokenizer (~23 MB)
+ *   public/models/  the sentence-embedding model the classifier head was trained on
+ *                   (src/core/embedding-models.js), quantised, + tokenizer
  *
  * The model is taken from the local transformers.js cache if present (created by
  * `npm run train` / `npm test`), otherwise downloaded once from Hugging Face.
@@ -15,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = path.join(ROOT, 'public');
 const TJS = path.join(ROOT, 'node_modules', '@xenova', 'transformers');
-const MODEL = 'Xenova/all-MiniLM-L6-v2';
+import { ACTIVE_EMBEDDING_MODEL } from '../src/core/embedding-models.js';
+const MODEL = ACTIVE_EMBEDDING_MODEL;
 const FILES = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx'];
 
 // 1. WASM runtime
@@ -29,7 +31,15 @@ for (const f of fs.readdirSync(path.join(TJS, 'dist')).filter(f => f.endsWith('.
 }
 console.log('prepare-assets: copied ONNX Runtime WASM files to public/ort/');
 
-// 2. Model files
+// 2. Model files (only the active model is shipped)
+const modelsDir = path.join(PUBLIC, 'models');
+if (fs.existsSync(modelsDir)) {
+    for (const org of fs.readdirSync(modelsDir)) {
+        for (const name of fs.readdirSync(path.join(modelsDir, org))) {
+            if (`${org}/${name}` !== MODEL) fs.rmSync(path.join(modelsDir, org, name), { recursive: true, force: true });
+        }
+    }
+}
 const modelOut = path.join(PUBLIC, 'models', ...MODEL.split('/'));
 const cache = path.join(TJS, '.cache', ...MODEL.split('/'));
 for (const f of FILES) {

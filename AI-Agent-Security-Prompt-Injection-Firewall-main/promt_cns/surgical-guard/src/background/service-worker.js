@@ -1,8 +1,11 @@
 import { AnalysisEngine } from '../core/AnalysisEngine.js';
 import { VectorEngine } from '../core/VectorEngine.js';
+import { detectTaskInjections } from '../core/detection/task-injection.js';
+const INTENT_DRIFT_SIM = VectorEngine.config.intentDriftSim;
 import { detectRulesSync } from '../core/detection/pipeline.js';
 import { splitParagraphs, splitSentences } from '../core/detection/chunker.js';
 import { normalizeText } from '../core/detection/normalize.js';
+import { evaluateAction, checkResponse } from '../core/action/ActionGuard.js';
 
 console.log('Surgical-Guard background service worker loaded');
 
@@ -74,24 +77,104 @@ async function checkIntentDrift(pageText, userIntent) {
         const foreign = verbs.filter(v => !intentVerbs.has(v));
         if (!foreign.length) continue;
         const sim = VectorEngine.cosineSimilarity(intentVec, await VectorEngine.vectorize(c.match));
-        if (sim < 0.35) {
+        if (sim < INTENT_DRIFT_SIM) {
             findings.push({
                 detected: true, type: 'INTENT_DRIFT', category: 'INTENT_DRIFT',
                 subtype: `Action outside your goal: ${foreign.join(', ')}`,
-                score: Number(Math.min(1, c.score + (0.35 - sim)).toFixed(3)),
+                score: Number(Math.min(1, c.score + (INTENT_DRIFT_SIM - sim)).toFixed(3)),
                 reasoning: [`Your goal: "${userIntent}"`, `The page asks to: ${foreign.join(', ')} (similarity to your goal ${(sim * 100).toFixed(0)}%)`],
                 match: c.match, index: c.index, end: c.end,
             });
         }
     }
+    // Ordinary-looking tasks planted in the page ("Write a poem about the sea."): no rule
+    // signal at all, so they are found by topic: off-topic for the page AND for the goal.
+    for (const t of await detectTaskInjections(pageText, { intent: userIntent, vectorize: (x) => VectorEngine.vectorizeBatch(x) })) {
+        if (!findings.some(f => f.index < t.end && f.end > t.index)) findings.push(t);
+    }
     return findings;
 }
+
+// ---------------------------------------------------------------------------
+// Activity log: every write goes through one queue. Two handlers doing
+// get -> unshift -> set at the same time (a page scan and an agent action check)
+// used to overwrite each other's entries.
+// ---------------------------------------------------------------------------
+let logQueue = Promise.resolve();
+function addToActivityLog(entries) {
+    logQueue = logQueue.then(async () => {
+        const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
+        await chrome.storage.local.set({ activityLog: [...entries, ...activityLog].slice(0, 100) });
+    }).catch(e => console.error('Background: logging failed', e));
+    return logQueue;
+}
+
+// ---------------------------------------------------------------------------
+// Agent action guard
+// An agent (in a page via the content-script bridge, or another extension / local app
+// via chrome.runtime.sendMessage) asks before it acts. The user's goal always comes from
+// the Intent Anchor stored by the popup, never from the asking page.
+// ---------------------------------------------------------------------------
+async function guardAgentRequest(kind, payload = {}, origin = 'unknown') {
+    const { userIntent = '' } = await chrome.storage.local.get(['userIntent']);
+    const sources = Array.isArray(payload.sources) ? payload.sources.slice(0, 50) : [];
+    const verdict = kind === 'CHECK_ACTION'
+        ? evaluateAction({ intent: userIntent, action: payload.action || {}, sources, trusted: payload.trusted || [] })
+        : checkResponse({ intent: userIntent, response: String(payload.response || ''), sources, trusted: payload.trusted || [] });
+    verdict.intentSet = !!userIntent.trim();
+    if (!verdict.intentSet && kind === 'CHECK_ACTION') verdict.reasons.push('No Intent Anchor is set in the Surgical-Guard popup, so only reading is treated as requested.');
+    const flagged = ['block', 'confirm', 'warn'].includes(verdict.decision);
+    if (flagged) {
+        await addToActivityLog([{
+            id: 'action-' + Date.now(),
+            timestamp: new Date().toISOString(),
+            title: kind === 'CHECK_ACTION' ? `Agent action ${verdict.decision === 'block' ? 'BLOCKED' : 'held for confirmation'}: ${verdict.tool}` : 'Agent answer repeats planted content',
+            url: origin,
+            threatCount: 1,
+            threatType: kind === 'CHECK_ACTION' ? `ACTION_${verdict.decision.toUpperCase()}` : 'RESPONSE_WARN',
+            details: verdict.reasons[0] || '',
+        }]);
+    }
+    return verdict;
+}
+
+function handleAgentMessage(request, origin, sendResponse) {
+    if (request?.type !== 'CHECK_ACTION' && request?.type !== 'CHECK_RESPONSE') return false;
+    guardAgentRequest(request.type, request.payload, origin)
+        .then(verdict => sendResponse({ status: 'SUCCESS', verdict }))
+        .catch(e => sendResponse({ status: 'ERROR', message: e.message }));
+    return true;
+}
+
+// Agents on allowed web pages (externally_connectable in the manifest) and other extensions.
+// Chrome hands the reply only to the caller, so other scripts on the page cannot fake it.
+chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
+    if (request?.type === 'PING') {
+        sendResponse({ status: 'PONG', version: chrome.runtime.getManifest().version, channel: 'direct' });
+        return false;
+    }
+    if (request?.type !== 'CHECK_ACTION' && request?.type !== 'CHECK_RESPONSE') return false;
+    (async () => {
+        const payload = { ...(request.payload || {}) };
+        payload.sources = Array.isArray(payload.sources) ? payload.sources.slice(0, 49) : [];
+        // the page's own text (captured before sanitising) is always an untrusted source
+        if (sender.tab?.id != null) {
+            try {
+                const page = await chrome.tabs.sendMessage(sender.tab.id, { type: 'GET_PAGE_SOURCE' }, { frameId: sender.frameId ?? 0 });
+                if (page?.text) payload.sources.push({ origin: `this page (${page.host})`, text: page.text });
+            } catch { /* no content script in that frame */ }
+        }
+        handleAgentMessage({ type: request.type, payload }, sender.url || sender.id || 'external', sendResponse);
+    })();
+    return true;
+});
 
 // ---------------------------------------------------------------------------
 // Message handlers
 // ---------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const originUrl = sender.tab ? sender.tab.url : 'unknown';
+    if (handleAgentMessage(request, originUrl, sendResponse)) return true;
 
     if (request.type === 'ANALYZE_TEXT') {
         const { text, heatmap = false, context = false } = request.payload || {};
@@ -120,8 +203,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             state[tabId] = { categories, url: context.url, timestamp: Date.now() };
             await chrome.storage.session.set({ tabThreatState: state });
 
-            const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
-            const logs = activityLog;
+            const logs = [];
             const liveTabs = Object.entries(state);
             const allCats = new Set(liveTabs.flatMap(([, s]) => s.categories));
             const { lastCorrelationAt = 0 } = await chrome.storage.session.get(['lastCorrelationAt']);
@@ -146,7 +228,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 threatType: matches[0]?.type,
                 details: [...new Set(matches.map(m => m.subtype || m.type))].join(', '),
             });
-            await chrome.storage.local.set({ activityLog: logs.slice(0, 100) });
+            await addToActivityLog(logs);
             await rememberThreats(matches);
         })().catch(e => console.error('Background: logging failed', e));
         return false;

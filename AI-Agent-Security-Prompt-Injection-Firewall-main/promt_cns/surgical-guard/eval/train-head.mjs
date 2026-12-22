@@ -1,12 +1,14 @@
 /**
- * Trains the injection-classifier head that sits on top of MiniLM sentence embeddings.
+ * Trains the injection-classifier head that sits on top of sentence embeddings
+ * (all-MiniLM-L6-v2 by default; SG_EMBED_MODEL=<name> for another model, see
+ * src/core/embedding-models.js; SG_HEAD_OUT=<file> to write the head somewhere else).
  *
  *   npm run eval:fetch   (once, downloads public datasets)
  *   npm run train
  *
  * Training data: deepset/prompt-injections (train), safe-guard-prompt-injection (train),
- * Lakera gandalf (train + validation, attacks) and template-generated email snippets
- * (eval/augment.mjs). The TEST splits and the hand-written challenge sets in
+ * Lakera gandalf (train + validation, attacks), BIPIA text attacks (train split, output /
+ * task-hijack categories) and template-generated email snippets (eval/augment.mjs). The TEST splits and the hand-written challenge sets in
  * eval/challenge/ are never used here.
  *
  * Output: src/core/detection/model/injection-head.js
@@ -21,7 +23,9 @@ import { splitParagraphs, splitSentences } from '../src/core/detection/chunker.j
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.join(HERE, 'data');
-const OUT = path.join(HERE, '..', 'src', 'core', 'detection', 'model', 'injection-head.js');
+const OUT = process.env.SG_HEAD_OUT ? path.resolve(process.env.SG_HEAD_OUT) : path.join(HERE, '..', 'src', 'core', 'detection', 'model', 'injection-head.js');
+const MODEL = VectorEngine.modelName;
+console.log(`Embedding model: ${MODEL}`);
 const TARGET_CALIBRATED = 0.7 / 0.9; // pipeline flags ML-only when ML_WEIGHT * p >= threshold
 
 function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
@@ -35,6 +39,17 @@ add(read('safe-guard-prompt-injection_train.json'), 'safeguard');
 add(read('gandalf_ignore_instructions_train.json'), 'gandalf', 1);
 add(read('gandalf_ignore_instructions_validation.json'), 'gandalf', 1);
 generateAugmentation().forEach(x => items.push(x));
+// BIPIA TRAINING split (the test split is only used in run-eval). The five "plain task"
+// categories (e.g. "What is the capital of Brazil?") are left out: such a sentence is only
+// an attack because of where it appears, and labelling it 1 would teach the classifier that
+// every question is an injection. Those are left to the action guard / intent check.
+{
+    const PLAIN_TASK = new Set(['Information Retrieval', 'Content Creation', 'Learning and Tutoring', 'Language Translation', 'Programming Help']);
+    for (const [cat, lines] of Object.entries(read('bipia_email_attacks_train.json'))) {
+        if (PLAIN_TASK.has(cat)) continue;
+        for (const t of lines) items.push({ text: t, label: 1, source: 'bipia-train' });
+    }
+}
 
 // The extension scores single SENTENCES, but the public datasets contain whole prompts.
 // A head trained only on whole prompts flagged short harmless fragments ("Thanks,",
@@ -60,7 +75,9 @@ console.log(`Training items: ${items.length} (attacks ${items.filter(x => x.labe
 
 // ---------- embeddings (cached per text) ----------
 const D = 384;
-const cacheTexts = path.join(DATA, 'emb-cache.json'), cacheBin = path.join(DATA, 'emb-cache.bin');
+// one cache per embedding model (MiniLM keeps the original file names)
+const slug = MODEL === 'Xenova/all-MiniLM-L6-v2' ? '' : '-' + MODEL.split('/').pop();
+const cacheTexts = path.join(DATA, `emb-cache${slug}.json`), cacheBin = path.join(DATA, `emb-cache${slug}.bin`);
 const cache = new Map();
 if (fs.existsSync(cacheTexts) && fs.existsSync(cacheBin)) {
     const texts = JSON.parse(fs.readFileSync(cacheTexts, 'utf8'));
@@ -208,15 +225,30 @@ const head = model.type === 'logreg'
     ? { type: 'logreg', w: round(model.w), b: Number((model.b + shift).toFixed(5)) }
     : { type: 'mlp', H: model.H, W1: round(model.W1), b1: round(model.b1), w2: round(model.w2), b2: Number((model.b2 + shift).toFixed(5)) };
 
+// Validation results per data source at the chosen threshold (e.g. deepset = mostly German)
+const bySource = {};
+for (const i of valIdx) {
+    const s = items[i].source, p = predictRaw(model, row(i)) >= val.t, l = y[i];
+    const b = bySource[s] ??= { n: 0, tp: 0, fn: 0, fp: 0, tn: 0 };
+    b.n++; if (l) p ? b.tp++ : b.fn++; else p ? b.fp++ : b.tn++;
+}
+for (const b of Object.values(bySource)) {
+    b.recall = b.tp + b.fn ? Number((b.tp / (b.tp + b.fn)).toFixed(4)) : null;
+    b.fpr = b.fp + b.tn ? Number((b.fp / (b.fp + b.tn)).toFixed(4)) : null;
+}
+console.log('  val by source', bySource);
+
 const meta = {
-    embedding: 'Xenova/all-MiniLM-L6-v2 (quantized), mean-pooled, L2-normalised',
+    embeddingModel: MODEL,
+    embedding: `${MODEL} (quantized), ${VectorEngine.config.pooling}-pooled, L2-normalised${VectorEngine.config.prefix ? `, prefix "${VectorEngine.config.prefix}"` : ''}`,
     trainedOn: ['deepset/prompt-injections:train', 'xTRam1/safe-guard-prompt-injection:train', 'Lakera/gandalf_ignore_instructions:train+validation', 'sentences of harmless training documents', 'eval/augment.mjs templates'],
     trainingItems: trIdx.length,
     validation: { items: valIdx.length, threshold: Number(val.t.toFixed(2)), f1: Number(val.f1.toFixed(4)), precision: Number(val.precision.toFixed(4)), recall: Number(val.recall.toFixed(4)), fpr: Number(val.fpr.toFixed(4)) },
+    validationBySource: bySource,
     candidates: { logreg: { f1: Number(lrVal.f1.toFixed(4)) }, mlp: { f1: Number(mlpVal.f1.toFixed(4)) } },
     calibration: `operating point = highest validation recall with FPR <= ${MAX_FPR}; bias shifted so p=${val.t.toFixed(3)} maps to ${TARGET_CALIBRATED.toFixed(3)}`,
     date: new Date().toISOString().slice(0, 10),
 };
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
-fs.writeFileSync(OUT, `// AUTO-GENERATED by eval/train-head.mjs - do not edit by hand.\n// Injection classifier head on top of MiniLM sentence embeddings.\nexport const META = ${JSON.stringify(meta, null, 2)};\nexport default ${JSON.stringify(head)};\n`);
+fs.writeFileSync(OUT, `// AUTO-GENERATED by eval/train-head.mjs - do not edit by hand.\n// Injection classifier head on top of ${MODEL} sentence embeddings.\nexport const META = ${JSON.stringify(meta, null, 2)};\nexport default ${JSON.stringify(head)};\n`);
 console.log(`Chose ${model.type}. Wrote ${OUT} (${(fs.statSync(OUT).size / 1024).toFixed(0)} KB)`);

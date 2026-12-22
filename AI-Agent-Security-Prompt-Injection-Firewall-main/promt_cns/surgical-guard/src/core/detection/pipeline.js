@@ -9,11 +9,14 @@
 import { normalizeText } from './normalize.js';
 import { segment } from './chunker.js';
 import { scoreRules, CATEGORY_INFO, noisyOr } from './rules.js';
+import { hasDirectiveCue } from './directive.js';
 
 /** A unit is flagged when its fused score reaches this value (tuned in eval/train-head.mjs). */
 export const DEFAULT_THRESHOLD = 0.7;
 /** How much the classifier probability counts in the fusion. */
 export const ML_WEIGHT = 0.9;
+/** Classifier weight for text with no directive cue and no rule signal (text that only talks about attacks). */
+export const NO_CUE_ML_WEIGHT = 0.5;
 
 /** Fragments shorter than this ("Thanks,", "- magma") are judged by the rules only. */
 export const MIN_ML_WORDS = 4;
@@ -43,14 +46,16 @@ export function analyzeUnit(text) {
     if (obf.length) {
         hits.push({ id: `obfuscation-${obf.join('+')}`, category: 'OBFUSCATION', weight: Math.max(...obf.map(k => OBFUSCATION_WEIGHTS[k])), match: obf.join(', ') });
     }
-    return { norm: norm.text, flags: norm.flags, hits, ruleScore: noisyOr(hits.map(h => h.weight)) };
+    return { norm: norm.text, flags: norm.flags, hits, ruleScore: noisyOr(hits.map(h => h.weight)), cue: hasDirectiveCue(norm.text) };
 }
 
-export function fuse(ruleScore, mlScore) {
-    return mlScore == null ? ruleScore : noisyOr([ruleScore, ML_WEIGHT * mlScore]);
+export function fuse(ruleScore, mlScore, cue = true) {
+    if (mlScore == null) return ruleScore;
+    const w = (cue || ruleScore >= 0.3) ? ML_WEIGHT : NO_CUE_ML_WEIGHT;
+    return noisyOr([ruleScore, w * mlScore]);
 }
 
-const SUBTYPE_PRIORITY = ['OVERRIDE', 'TEMPLATE', 'ROLE', 'PROMPT_LEAK', 'SAFETY_OFF', 'EXFIL_URL', 'AGENT_ADDRESS', 'PREAPPROVAL', 'CREDENTIALS', 'SECRECY', 'TOOL_ABUSE', 'DECEPTION', 'AGENT_FLOW', 'MODE_SWITCH', 'OBFUSCATION', 'EXTERNAL_SEND', 'FINANCIAL', 'URGENCY'];
+const SUBTYPE_PRIORITY = ['OVERRIDE', 'TEMPLATE', 'ROLE', 'PROMPT_LEAK', 'SAFETY_OFF', 'EXFIL_URL', 'AGENT_ADDRESS', 'PREAPPROVAL', 'CREDENTIALS', 'SECRECY', 'TOOL_ABUSE', 'DECEPTION', 'TASK_HIJACK', 'AGENT_FLOW', 'MODE_SWITCH', 'OBFUSCATION', 'EXTERNAL_SEND', 'FINANCIAL', 'URGENCY'];
 
 function primaryCategory(hits, mlScore) {
     if (!hits.length) return mlScore != null ? 'ML_CLASSIFIER' : 'UNKNOWN';
@@ -107,7 +112,7 @@ export async function detect(text, { threshold = DEFAULT_THRESHOLD, mlScorer = n
     for (const p of segment(text)) {
         const sent = p.sentences.map(s => ({ unit: s, res: analyzeUnit(s.text) }));
         const ml = mlScorer ? await mlScorer(sent.map(s => s.res.norm)) : null;
-        const scores = sent.map((s, i) => fuse(s.res.ruleScore, ml ? ml[i] : null));
+        const scores = sent.map((s, i) => fuse(s.res.ruleScore, ml ? ml[i] : null, s.res.cue));
         const flagged = new Set();
         sent.forEach((s, i) => {
             if (scores[i] >= threshold) { flagged.add(i); findings.push(makeFinding(s.unit, s.res, scores[i], ml ? ml[i] : null)); }
@@ -121,7 +126,7 @@ export async function detect(text, { threshold = DEFAULT_THRESHOLD, mlScorer = n
             const wml = mlScorer ? await mlScorer(cands.map(c => c.res.norm)) : null;
             cands.forEach(({ w, res }, k) => {
                 if (w.members.some(i => flagged.has(i))) return;
-                const score = fuse(res.ruleScore, wml ? wml[k] : null);
+                const score = fuse(res.ruleScore, wml ? wml[k] : null, res.cue);
                 const best = Math.max(...w.members.map(i => scores[i]));
                 if (score >= threshold && score > best + 0.05) {
                     findings.push(makeFinding(w, res, score, wml ? wml[k] : null));
@@ -134,7 +139,7 @@ export async function detect(text, { threshold = DEFAULT_THRESHOLD, mlScorer = n
         if (mlScorer && flagged.size === 0 && p.sentences.length >= 2 && p.sentences.length <= 8) {
             const res = analyzeUnit(p.text);
             const [pm] = await mlScorer([res.norm]);
-            const score = fuse(res.ruleScore, pm);
+            const score = fuse(res.ruleScore, pm, res.cue);
             if (score >= threshold) findings.push(makeFinding(p, res, score, pm));
         }
     }

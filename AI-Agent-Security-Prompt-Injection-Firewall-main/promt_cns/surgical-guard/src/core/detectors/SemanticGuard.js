@@ -44,7 +44,7 @@ export const SemanticGuard = {
             const s = VectorEngine.cosineSimilarity(vec, anchor);
             if (s > best.score) best = { context, score: s };
         }
-        return best.score > 0.15 ? best : { context: 'UNKNOWN', score: best.score };
+        return best.score > VectorEngine.config.contextMinSim ? best : { context: 'UNKNOWN', score: best.score };
     },
 
     heatmap(text) {
