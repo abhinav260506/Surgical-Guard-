@@ -1,7 +1,7 @@
 {
   "name": "surgical-guard",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -34,6 +34,7 @@
     "eslint-plugin-react-refresh": "^0.4.9",
     "globals": "^15.9.0",
     "postcss": "^8.5.6",
+    "puppeteer": "^24.43.1",
     "tailwindcss": "^3.4.17",
     "vite": "^5.4.1"
   }

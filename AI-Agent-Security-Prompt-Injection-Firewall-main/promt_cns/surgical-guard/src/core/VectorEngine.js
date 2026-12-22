@@ -20,8 +20,10 @@ const IN_EXTENSION = typeof chrome !== 'undefined' && !!chrome.runtime?.getURL;
 if (IN_EXTENSION) {
     env.localModelPath = chrome.runtime.getURL('models/');
     env.allowLocalModels = true;   // bundled copy first (offline)
-    env.allowRemoteModels = true;  // fallback: download once, then served from the browser cache
-    env.useBrowserCache = true;
+    env.allowRemoteModels = true;  // fallback only: the build bundles the model
+    // The Cache API cannot store chrome-extension:// URLs (Chrome logs an error per file),
+    // and the bundled files are local anyway.
+    env.useBrowserCache = false;
     if (env.backends?.onnx?.wasm) {
         env.backends.onnx.wasm.wasmPaths = chrome.runtime.getURL('ort/');
         env.backends.onnx.wasm.numThreads = 1; // service workers are not cross-origin isolated

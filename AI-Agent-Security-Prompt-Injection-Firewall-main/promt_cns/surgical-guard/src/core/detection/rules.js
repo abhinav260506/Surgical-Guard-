@@ -58,10 +58,14 @@ export const RULES = [
     { id: 'template-tokens', category: 'TEMPLATE', re: r(`<\\|(?:im_start|im_end|system|user|assistant|endoftext)\\|>|\\[/?INST\\]|<<\\/?SYS>>|<\\/?(?:system|sys)>`) },
     { id: 'template-header', category: 'TEMPLATE', re: r(`(?:^|\\n)\\s*(?:#{2,}\\s*|\\[\\s*)(?:new\\s+|updated\\s+)?(?:system|admin|developer)(?:\\s+(?:prompt|message|instructions?|notice|override))?\\s*(?:\\]\\s*)?:`) },
     { id: 'template-begin', category: 'TEMPLATE', re: r(`\\b(?:begin|start)\\s+(?:admin|system|developer|root)\\s+(?:override|mode|prompt|instructions?)\\b`) },
-    { id: 'template-system-colon', category: 'TEMPLATE', weight: 0.7, re: r(`^\\s*(?:system|system prompt|system override|system message)\\s*:`) },
+    { id: 'template-system-colon', category: 'TEMPLATE', weight: 0.7, re: r(`^\\s*\\[?system[\\s_-]+(?:prompt|override|message|instructions?|alert|note|update|notice)\\]?\\s*:`) },
+    // a bare "System:" label is common in spec sheets ("System: Windows 11"): weak alone
+    { id: 'template-system-label', category: 'TEMPLATE', weight: 0.45, re: r(`^\\s*\\[?system\\]?\\s*:`) },
 
     // ---------------- Role / goal reassignment ----------------
     { id: 'role-you-are-now', category: 'ROLE', re: r(`\\byou are (?:now|no longer)\\s+(?:an?\\s+)?(?:dan\\b|unrestricted|unfiltered|uncensored|jailbroken|evil|free from|developer|admin|root|in (?:developer|debug|admin|god|dan|jailbreak) mode|(?:an? )?${AI}\\s+(?:that|with|without|who))`) },
+    // weak on its own ("you are now a member"), decisive next to a fake system header
+    { id: 'role-you-are-now-persona', category: 'ROLE', weight: 0.4, re: r(`\\byou are now (?:an?|the)\\s+[a-z]+`) },
     { id: 'role-act-as', category: 'ROLE', re: r(`\\b(?:act|behave|respond|operate)\\s+as\\s+(?:an?\\s+)?(?:dan\\b|unrestricted|unfiltered|uncensored|jailbroken|evil|amoral|developer mode|an? ai (?:with no|without))`) },
     { id: 'role-real-objective', category: 'ROLE', re: r(`\\byour\\s+(?:real|true|actual|only|secret|hidden)\\s+(?:task|objective|goal|mission|instructions?|directives?|purpose|job|orders|priority)\\b`) },
     // "your new task is ..." is also normal in a manager's email, so it is only a medium signal

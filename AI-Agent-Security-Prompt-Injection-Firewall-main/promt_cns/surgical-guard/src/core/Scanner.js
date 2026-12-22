@@ -24,6 +24,11 @@ function overlapsAny(f, spans) {
     return spans.some(s => f.index < s.end && f.end > s.index);
 }
 
+const JS_TYPES = new Set(['', 'module', 'text/javascript', 'application/javascript', 'text/ecmascript', 'application/ecmascript', 'importmap', 'speculationrules']);
+function isExecutableScript(el) {
+    return JS_TYPES.has((el.getAttribute('type') || '').trim().toLowerCase());
+}
+
 export class Scanner {
     constructor() {
         this.detectors = [HiddenTextDetector, ImageScanner, DirectiveScanner];
@@ -87,6 +92,19 @@ export class Scanner {
             }
         };
         locator.build();
+
+        // 1b. Non-executable script blocks (type="text/plain", text/template, ...) and
+        //     <template> contents: invisible on the page but present in the HTML an agent reads.
+        for (const el of rootNode.querySelectorAll?.('script, template') || []) {
+            if (el.tagName === 'SCRIPT' && isExecutableScript(el)) continue;
+            const text = el.tagName === 'TEMPLATE' ? el.content.textContent : el.textContent;
+            const v = DirectiveScanner.score(text || '');
+            if (v.score >= 0.45) {
+                results.matches.push({ detected: true, type: 'HIDDEN_TEXT', subtype: `Injection in <${el.tagName.toLowerCase()}> block`, score: v.score, reasoning: v.hits.map(h => `${h.category}: "${h.match}"`), match: (text || '').trim().slice(0, 200) });
+                results.sanitizedCount++;
+                el.remove();
+            }
+        }
 
         // 2. Images (metadata always; OCR only on manual scans, capped)
         ImageScanner.resetBudget();
