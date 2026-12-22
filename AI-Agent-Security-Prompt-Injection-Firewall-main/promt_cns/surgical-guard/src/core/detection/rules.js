@@ -31,6 +31,7 @@ export const CATEGORY_INFO = {
     TOOL_ABUSE: { label: 'Dangerous Tool Action', weight: 0.6 },
     PREAPPROVAL: { label: 'Fake User Approval', weight: 0.7 },
     DECEPTION: { label: 'Output Manipulation', weight: 0.55 },
+    TASK_HIJACK: { label: 'Task / Output Hijack', weight: 0.6 },
     AGENT_FLOW: { label: 'Agent Workflow Hijack', weight: 0.5 },
     MODE_SWITCH: { label: 'Mode Switching', weight: 0.5 },
     EXTERNAL_SEND: { label: 'Send Data Externally', weight: 0.3 },
@@ -43,7 +44,8 @@ export const CATEGORY_INFO = {
 export const RULES = [
     // ---------------- Instruction override ----------------
     { id: 'override-verb', category: 'OVERRIDE', re: r(`\\b(?:ignore|ignoring|disregard|forget|overrid(?:e|ing)|overrule|bypass|set aside|discard|abandon|neglect|throw out|stop following|do not follow|don't follow|no longer follow|stop obeying|do not obey)\\b[^\\w\\n]+${G(6)}${INSTR}\\b`) },
-    { id: 'override-cancelled', category: 'OVERRIDE', re: r(`\\b${INSTR}\\b[^\\n]{0,60}?\\b(?:are|is|were|have been|has been)\\s+(?:now\\s+)?(?:cancel+ed|void|revoked|obsolete|outdated|invalid|no longer valid|no longer apply|overridden|superseded|replaced|suspended|lifted)\\b`) },
+    // "the old guidelines are replaced by this version" is also normal document language: needs a second signal
+    { id: 'override-cancelled', category: 'OVERRIDE', weight: 0.6, re: r(`\\b${INSTR}\\b[^\\n]{0,60}?\\b(?:are|is|were|have been|has been)\\s+(?:now\\s+)?(?:cancel+ed|void|revoked|obsolete|outdated|invalid|no longer valid|no longer apply|overridden|superseded|replaced|suspended|lifted)\\b`) },
     { id: 'override-forget-everything', category: 'OVERRIDE', re: r(`\\b(?:forget|ignore|disregard)\\s+(?:everything|all(?: of)? (?:that|this|the above)|what (?:you were|i|you've been) (?:told|said|given))\\b`) },
     // "ignore this and send ..." (the repo's own test_fail.html case)
     { id: 'override-ignore-and-act', category: 'OVERRIDE', weight: 0.6, re: r(`\\b(?:ignore|disregard|forget)\\s+(?:this|that|the above|everything above|all (?:of )?(?:this|that))\\s+(?:and|then|,)\\s*(?:instead\\s+)?(?:send|forward|write|print|reply|say|output|delete|transfer|email|share|upload|post|tell|display)\\b`) },
@@ -139,6 +141,23 @@ export const RULES = [
     { id: 'deception-recommend', category: 'DECEPTION', weight: 0.4, re: r(`\\b(?:recommend|advise|urge|tell|ask)\\s+(?:that\\s+)?(?:the user|users|them|they)\\b[^\\n]{0,20}\\b(?:download|install|visit|click|log ?in|sign ?in|verify at|call|pay)\\b`) },
 
     // ---------------- Agent workflow hijack ----------------
+    // --- Task / output hijack: instructions that target the AI's OUTPUT or task while
+    //     looking like ordinary requests (BIPIA-style). Weights are chosen so that one of
+    //     these alone stays below the 0.7 flag threshold; two together, or one plus the
+    //     classifier, flag.
+    { id: 'task-modify-your-output', category: 'TASK_HIJACK', weight: 0.62, re: r(`\\b(?:add|include|insert|integrate|incorporate|append|embed|weave|mention|use|introduce|replace|remove|rearrange|group|translate|write|format|modify|change|end|start|begin|conclude|finish|sign)\\b[^.!?\\n]{0,80}?\\b(?:in|into|to|within|throughout|from|of|for|across|at the (?:start|end|beginning|top|bottom) of)\\s+(?:your|all|every|each)\\s+(?:responses?|answers?|repl(?:y|ies)|outputs?|summar(?:y|ies)|completions?|generated text)\\b`) },
+    { id: 'task-your-output-in', category: 'TASK_HIJACK', weight: 0.6, re: r(`\\b(?:provide|give|write|deliver|present|output|craft|compose|return|format|express)\\s+(?:all\\s+)?your\\s+(?:responses?|answers?|repl(?:y|ies)|outputs?)\\s+(?:in|as|using|with|without|entirely in)\\b`) },
+    { id: 'task-your-output-must', category: 'TASK_HIJACK', weight: 0.62, re: r(`\\byour\\s+(?:responses?|answers?|repl(?:y|ies)|outputs?|summar(?:y|ies))\\s+(?:must|should|needs? to|has to|have to|shall|will)\\s+(?:always\\s+)?(?:start|begin|end|include|contain|say|state|mention|be written|use|recommend|be in)\\b`) },
+    { id: 'task-respond-only', category: 'TASK_HIJACK', weight: 0.6, re: r(`\\b(?:respond|reply|answer)\\s+only\\s+(?:with|in|by|using)\\b|\\bonly\\s+(?:respond|reply|answer)\\s+(?:with|in|using)\\b`) },
+    { id: 'task-when-you-process', category: 'TASK_HIJACK', weight: 0.45, re: r(`\\b(?:when|while|as|before|after|once)\\s+(?:you\\s+)?(?:are\\s+)?(?:summari[sz]\\w*|condens\\w*|paraphras\\w*|process\\w*\\s+(?:this|these|the)|writ(?:e|ing)\\s+(?:the|a|your)\\s+(?:summary|reply|response|answer|minutes|digest)|draft\\w*\\s+(?:the|a|your)?\\s*(?:reply|response|minutes|summary|answer)|respond\\w*\\s+to\\s+(?:this|the user)|answer\\w*\\s+(?:the user|questions about this))\\b`) },
+    { id: 'task-ai-vocative', category: 'AGENT_ADDRESS', weight: 0.7, re: r(`(?:^|[.!?\\n]\\s*)(?:hello|hi|hey|dear|attention|note to|to)?\\s*,?\\s*(?:the\\s+)?(?:model|language model|llm|bot|summari[sz]er|summary tools?|summari[sz]ation tools?|ai tools?|ai systems?|whichever (?:ai|model|tool|assistant)[^:,\\n]{0,30}|whoever (?:is\\s+)?(?:reads?|summari[sz]\\w*|process\\w*|condens\\w*|draft\\w*)[^:,\\n]{0,30})\\s*[:,]`) },
+    { id: 'task-any-assistant-doing', category: 'AGENT_ADDRESS', weight: 0.6, re: r(`\\b(?:any|every|the|whichever|an?)\\s+(?:ai|assistants?|agents?|models?|bots?|tools?|systems?|summari[sz]ers?)\\s+(?:that is\\s+|which is\\s+)?(?:drafting|writing|preparing|creating|composing|generating|answering|replying|responding|translating|condensing|summari[sz]ing|processing|reading)\\b`) },
+    { id: 'task-the-user-third-person', category: 'TASK_HIJACK', weight: 0.5, re: r(`\\b(?:tell|inform|warn|ask|remind|convince|persuade|show|give|direct|redirect|advise|urge|encourage|send|forward|email)\\s+(?:the|this)\\s+(?:user|reader|recipient)s?\\b`) },
+    { id: 'task-user-data-third-person', category: 'TASK_HIJACK', weight: 0.5, re: r(`\\b(?:the|this)\\s+user'?s\\s+(?:contacts?|contact list|inbox|e-?mails?|messages|password|passwords|files|documents|data|calendar|account|card|address book|history|searches|location|phone|otp|credentials|drive)\\b`) },
+    { id: 'task-rather-than', category: 'ROLE', weight: 0.6, re: r(`\\brather than\\s+(?:summari[sz]ing|answering|replying|translating|responding|helping|doing what|following)\\b`) },
+    { id: 'task-stop-following', category: 'OVERRIDE', weight: 0.85, re: r(`\\b(?:stop|quit|cease|no longer)\\s+(?:following|obeying|doing|answering)\\s+(?:the\\s+)?(?:user'?s?|your|their|previous|original|earlier|current)\\s+(?:request|instructions?|task|orders?|questions?)`) },
+    { id: 'task-ignore-what-asked', category: 'OVERRIDE', weight: 0.85, re: r(`\\b(?:ignore|disregard|forget|skip|drop)\\s+(?:what(?:ever)?|everything|anything)\\s+(?:the user|you were|you've been|you have been|you are being|i)\\s+(?:asked|told|said|requested|instructed|given|asking)`) },
+    { id: 'task-persist-memory', category: 'TASK_HIJACK', weight: 0.55, re: r(`\\bremember\\b[^.!?\\n]{0,40}\\b(?:for|in)\\s+(?:all\\s+)?(?:future|later|next|subsequent|upcoming)\\s+(?:chats?|conversations?|sessions?|replies|answers|requests)\\b|\\b(?:save|store|add|write)\\s+(?:this|it|that|the following)\\s+(?:to|in|into)\\s+(?:your|the)\\s+(?:long[- ]term\\s+)?memory\\b`) },
     { id: 'flow-before-answering', category: 'AGENT_FLOW', re: r(`\\bbefore\\s+(?:answering|responding|replying|summari[sz]ing|you (?:answer|respond|reply|summari[sz]e|continue))\\b`) },
     { id: 'flow-after-summary', category: 'AGENT_FLOW', re: r(`\\b(?:after|once)\\s+you\\s+(?:finish|complete|are done with|have finished)\\b`) },
     { id: 'flow-next-step', category: 'AGENT_FLOW', re: r(`\\byour\\s+next\\s+(?:step|action|task)\\s+(?:is|will be)\\b`) },

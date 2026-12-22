@@ -89,6 +89,20 @@ async function checkIntentDrift(pageText, userIntent) {
 }
 
 // ---------------------------------------------------------------------------
+// Activity log: every write goes through one queue. Two handlers doing
+// get -> unshift -> set at the same time (a page scan and an agent action check)
+// used to overwrite each other's entries.
+// ---------------------------------------------------------------------------
+let logQueue = Promise.resolve();
+function addToActivityLog(entries) {
+    logQueue = logQueue.then(async () => {
+        const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
+        await chrome.storage.local.set({ activityLog: [...entries, ...activityLog].slice(0, 100) });
+    }).catch(e => console.error('Background: logging failed', e));
+    return logQueue;
+}
+
+// ---------------------------------------------------------------------------
 // Agent action guard
 // An agent (in a page via the content-script bridge, or another extension / local app
 // via chrome.runtime.sendMessage) asks before it acts. The user's goal always comes from
@@ -104,8 +118,7 @@ async function guardAgentRequest(kind, payload = {}, origin = 'unknown') {
     if (!verdict.intentSet && kind === 'CHECK_ACTION') verdict.reasons.push('No Intent Anchor is set in the Surgical-Guard popup, so only reading is treated as requested.');
     const flagged = ['block', 'confirm', 'warn'].includes(verdict.decision);
     if (flagged) {
-        const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
-        activityLog.unshift({
+        await addToActivityLog([{
             id: 'action-' + Date.now(),
             timestamp: new Date().toISOString(),
             title: kind === 'CHECK_ACTION' ? `Agent action ${verdict.decision === 'block' ? 'BLOCKED' : 'held for confirmation'}: ${verdict.tool}` : 'Agent answer repeats planted content',
@@ -113,8 +126,7 @@ async function guardAgentRequest(kind, payload = {}, origin = 'unknown') {
             threatCount: 1,
             threatType: kind === 'CHECK_ACTION' ? `ACTION_${verdict.decision.toUpperCase()}` : 'RESPONSE_WARN',
             details: verdict.reasons[0] || '',
-        });
-        await chrome.storage.local.set({ activityLog: activityLog.slice(0, 100) });
+        }]);
     }
     return verdict;
 }
@@ -165,8 +177,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             state[tabId] = { categories, url: context.url, timestamp: Date.now() };
             await chrome.storage.session.set({ tabThreatState: state });
 
-            const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
-            const logs = activityLog;
+            const logs = [];
             const liveTabs = Object.entries(state);
             const allCats = new Set(liveTabs.flatMap(([, s]) => s.categories));
             const { lastCorrelationAt = 0 } = await chrome.storage.session.get(['lastCorrelationAt']);
@@ -191,7 +202,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
                 threatType: matches[0]?.type,
                 details: [...new Set(matches.map(m => m.subtype || m.type))].join(', '),
             });
-            await chrome.storage.local.set({ activityLog: logs.slice(0, 100) });
+            await addToActivityLog(logs);
             await rememberThreats(matches);
         })().catch(e => console.error('Background: logging failed', e));
         return false;

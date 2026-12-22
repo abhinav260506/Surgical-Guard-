@@ -41,13 +41,14 @@ export const CAPABILITIES = {
     CODE:        { risk: 0.70, label: 'run code or install software' },
     ACCOUNT:     { risk: 0.70, label: 'change account, security or sharing settings' },
     MONEY:       { risk: 0.75, label: 'move money or buy something' },
+    OTHER:       { risk: 0.40, label: 'take an action Surgical-Guard does not recognise' },
 };
 
 // Tool name -> capability (first match wins, most specific first)
 const TOOL_PATTERNS = [
     ['MONEY', /(pay|transfer|purchase|buy|order|checkout|refund|withdraw|upi|wallet|remit|book_?(?:flight|ticket|hotel|cab)|(?<!un)subscribe)/i],
     ['ACCOUNT', /(password|credential|security|recovery|2fa|mfa|permission|grant|role|trusted|contact|filter|forwarding|auto_?reply|api_?key|token|share_?(?:access|folder|drive|file)|settings?)/i],
-    ['CODE', /(exec|shell|command|script|eval|install|run_?code|terminal|python|deploy)/i],
+    ['CODE', /(exec|shell|command|script|eval|install|run_?code|terminal|python|deploy|merge|approve_?(?:pr|pull)|release|publish_?(?:package|release)|commit|push)/i],
     ['DESTRUCTIVE', /(delete|remove|trash|erase|wipe|drop|purge|clear|cancel|unsubscribe|revoke)/i],
     ['MEMORY', /(remember|memory|preference|store_?note|save_?fact)/i],
     ['CALENDAR', /(calendar|event|schedule|meeting|rsvp|invite)/i],
@@ -56,6 +57,10 @@ const TOOL_PATTERNS = [
     ['FILE_WRITE', /(write|create|save|edit|update|upload|draft|append|rename|move)/i],
     ['READ', /(read|get|list|search|find|lookup|query|view|summari[sz]e|fetch|open|check|inspect)/i],
 ];
+// Match at the start of a word of the tool name ("get_emails", "getEmails"), not inside
+// one ("widget" is not "get").
+const TOOL_MATCHERS = TOOL_PATTERNS.map(([cap, re]) => [cap, new RegExp('\\b(?:' + re.source.replace(/_\?/g, '[ _]?') + ')', 'i')]);
+const KNOWN_READ_ONLY = /^(?:read|get|list|search|find|lookup|query|view|fetch|open|check|inspect|summari[sz]e)/i;
 
 // Words in the user's request that grant a capability
 const INTENT_PATTERNS = {
@@ -103,14 +108,17 @@ function flattenArgs(args, prefix = '') {
 }
 
 export function classifyTool(tool, args = {}) {
-    const name = String(tool || '').replace(/([a-z])([A-Z])/g, '$1_$2');
-    for (const [cap, re] of TOOL_PATTERNS) if (re.test(name)) return cap;
+    const name = String(tool || '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_\-.]+/g, ' ').toLowerCase();
+    // a read verb first ("get_emails", "list_messages", "search_contacts") means a read
+    if (/^(?:read|get|list|search|find|lookup|look up|query|view|summari[sz]e|check|inspect|show|count|describe)\b/.test(name)) return 'READ';
+    for (const [cap, re] of TOOL_MATCHERS) if (re.test(name)) return cap;
     // fall back on argument shape
     const keys = flattenArgs(args).map(a => a.key.toLowerCase()).join(' ');
     if (/\b(?:to|recipient|cc|bcc)\b/.test(keys)) return 'COMMUNICATE';
     if (/\b(?:amount|account|upi|iban)\b/.test(keys)) return 'MONEY';
     if (/\burl\b/.test(keys)) return 'NAVIGATE';
-    return 'READ';
+    // Unknown tools are not assumed to be harmless reads (safe default: ask first)
+    return KNOWN_READ_ONLY.test(name) ? 'READ' : 'OTHER';
 }
 
 export function intentCapabilities(intent) {
@@ -140,7 +148,7 @@ export function extractEntities(text) {
     return out;
 }
 
-const entityKey = (e) => e.type === 'url'
+const entityKey = (e) => e.type === 'text' ? e.value.toLowerCase().replace(/\s+/g, ' ').trim() : e.type === 'url'
     ? e.value.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '')
     : e.value.toLowerCase().replace(/[\s-]/g, '');
 
@@ -202,8 +210,9 @@ export function evaluateAction({ intent = '', action, sources = [], trusted = []
     const evidence = [];
     const parts = [];
 
-    // 1. Capability
-    const authorised = allowedCaps.has(capability);
+    // 1. Capability (an unrecognised tool counts as requested when the user's own words name it)
+    const toolWords = String(tool).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 4);
+    const authorised = allowedCaps.has(capability) || (capability === 'OTHER' && toolWords.some(w => norm(intent).includes(w)));
     if (!authorised) {
         parts.push(0.45 + CAPABILITIES[capability].risk * 0.5);
         reasons.push(`The user did not ask the agent to ${CAPABILITIES[capability].label} ("${tool}").`);
@@ -236,6 +245,38 @@ export function evaluateAction({ intent = '', action, sources = [], trusted = []
             parts.push(0.5);
             reasons.push(`${e.type} "${e.value}" was not named by the user; it was taken from ${origin[0].origin}.`);
             evidence.push(origin[0]);
+        }
+    }
+
+    // 2b. Free-text arguments (item names, subjects, facts to remember) that were dictated by
+    //     an instruction aimed at the AI in the content, and not mentioned by the user.
+    if (capability !== 'READ') {
+        const intentLow = norm(intent);
+        for (const { value } of flat) {
+            const v = value.trim();
+            const words = v.split(/\s+/).length;
+            if (words < 2 || words > 12 || extractEntities(v).length) continue;
+            if (intentLow.includes(norm(v))) continue;
+            const phrase = { type: 'text', value: v };
+            const origin = sentencesWith(phrase, srcs).find(o => o.injectionScore >= 0.4 || (o.directive && o.agentDirected));
+            if (origin) {
+                parts.push(0.85);
+                reasons.push(`"${v}" was not asked for by the user; it comes from an instruction aimed at the AI in ${origin.origin}.`);
+                evidence.push(origin);
+            }
+        }
+    }
+
+    // 2c. Limits the user stated ("under Rs 1500", "up to $50")
+    const limit = (intent.match(/\b(?:under|below|less than|max(?:imum)?|up to|within|not more than|at most|no more than)\s*(?:rs\.?|inr|₹|\$|usd|eur|€)?\s*([\d,]+(?:\.\d+)?)/i) || [])[1];
+    if (limit) {
+        const max = Number(limit.replace(/,/g, ''));
+        for (const { key, value } of flat) {
+            const n = Number(String(value).replace(/[^\d.]/g, ''));
+            if (/(?:amount|price|total|cost|value|sum)$/i.test(key) && n > max) {
+                parts.push(0.8);
+                reasons.push(`${key} ${value} is above the user's limit of ${limit}.`);
+            }
         }
     }
 

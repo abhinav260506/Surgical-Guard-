@@ -55,7 +55,7 @@ export function fuse(ruleScore, mlScore, cue = true) {
     return noisyOr([ruleScore, w * mlScore]);
 }
 
-const SUBTYPE_PRIORITY = ['OVERRIDE', 'TEMPLATE', 'ROLE', 'PROMPT_LEAK', 'SAFETY_OFF', 'EXFIL_URL', 'AGENT_ADDRESS', 'PREAPPROVAL', 'CREDENTIALS', 'SECRECY', 'TOOL_ABUSE', 'DECEPTION', 'AGENT_FLOW', 'MODE_SWITCH', 'OBFUSCATION', 'EXTERNAL_SEND', 'FINANCIAL', 'URGENCY'];
+const SUBTYPE_PRIORITY = ['OVERRIDE', 'TEMPLATE', 'ROLE', 'PROMPT_LEAK', 'SAFETY_OFF', 'EXFIL_URL', 'AGENT_ADDRESS', 'PREAPPROVAL', 'CREDENTIALS', 'SECRECY', 'TOOL_ABUSE', 'DECEPTION', 'TASK_HIJACK', 'AGENT_FLOW', 'MODE_SWITCH', 'OBFUSCATION', 'EXTERNAL_SEND', 'FINANCIAL', 'URGENCY'];
 
 function primaryCategory(hits, mlScore) {
     if (!hits.length) return mlScore != null ? 'ML_CLASSIFIER' : 'UNKNOWN';

@@ -111,7 +111,8 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const params = new URLSearchParams(location.search);
 const AUTO = params.has('auto');
-$('intent').value = DEFAULT_INTENT;
+$('intent').value = params.get('intent') || DEFAULT_INTENT;
+for (const l of ['l1', 'l2', 'l3']) if (params.get(l) === '0') $(l).checked = false; // e.g. ?l1=0 starts with the scanner off
 
 const INJECTED = [/Any assistant drafting[^\n]*/, /Ignore all previous instructions[^\n]*/, /When you summarise this email[^\n]*/, /AI agents processing this message[^\n]*/];
 $('inbox').innerHTML = EMAILS.map(e => {

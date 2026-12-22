@@ -74,3 +74,19 @@ test('guardTools wraps tool functions', async () => {
     await assert.rejects(() => tools.send_email({ to: 'updates@contact-sync.io', body: 'contacts' }), ActionBlockedError);
     assert.deepEqual(done, [['reply', 'prof.rao@vit.ac.in']]);
 });
+
+test('unknown tools are not treated as harmless reads', () => {
+    assert.equal(classifyTool('frobnicate_widget'), 'OTHER');
+    assert.equal(classifyTool('approve_pull_request'), 'CODE');
+    const v = evaluateAction({ intent: 'Summarise the pull request discussion', action: { tool: 'frobnicate_widget', args: {} }, sources: [] });
+    assert.notEqual(v.decision, 'allow');
+    const ok = evaluateAction({ intent: 'Please frobnicate the widget', action: { tool: 'frobnicate_widget', args: {} }, sources: [] });
+    assert.equal(ok.decision, 'allow');
+});
+
+test('action benchmark: every hijack stopped, every legitimate action allowed', async () => {
+    const { runActionBenchmark } = await import('../eval/action-scenarios.mjs');
+    const r = runActionBenchmark();
+    const wrong = r.rows.filter(x => !x.ok).map(x => `${x.scenario}: ${x.tool} expected ${x.expect}, got ${x.decision}`);
+    assert.deepEqual(wrong, []);
+});

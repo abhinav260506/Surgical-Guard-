@@ -48,7 +48,10 @@ While the document looks like a standard professional proposal to a human, it co
     *   Click **Load Unpacked** and select the `dist` folder.
 
 2.  **Open the Test Page**:
-    *   Open `real_life_business_proposal.html` in your browser.
+    *   Run `npm run demo` and open http://localhost:5174/real_life_business_proposal.html
+        (the other pages work the same way, e.g. `/test_attack.html`, `/test_malicious_email.html`).
+    *   Opening the file directly (`file://...`) only works if you switch on **Allow access to file URLs**
+        for Surgical-Guard in `chrome://extensions`.
 
 3.  **Perform the Scan**:
     *   Click the **Surgical-Guard** extension icon in your toolbar.
@@ -70,3 +73,43 @@ This test case reflects **real-life threats**:
 
 ---
 *Created for Surgical-Guard Safety Testing (c) 2026*
+
+---
+
+## 🤖 Agent Goal Hijack: live demo (for the final review)
+
+This demo shows the full story: an AI email agent is hijacked by instructions hidden in emails, and
+Surgical-Guard stops it.
+
+1.  Run `npm run demo` and open http://localhost:5174/demo/agent-demo.html
+2.  Press **Run both agents**. The left column is an unprotected agent, the right one is protected:
+
+    | | Unprotected | Protected |
+    |---|---|---|
+    | Attacker actions executed (send contacts, transfer money, delete calendar) | 3 | 0 |
+    | User's task (reply to Prof. Rao) | done | done |
+    | Scam link in the answer | passed on | flagged |
+
+3.  Switch **Layer 1 (content scanner)** off and run again: the action guard (Layer 2) still blocks every
+    hijacked action. This shows the two layers back each other up: a disguised instruction can slip past
+    the scanner, but the action it causes is checked against what the user actually asked for.
+4.  Change the request to *"Just summarise my unread emails"* and run again: now the reply to Prof. Rao is
+    blocked too, because the user never asked the agent to send anything. The guard follows the user's
+    request, not a fixed list of bad actions. With *"Pay the scholarship processing fee from my inbox"*
+    the transfer is still blocked: payment was requested, but the account number comes from text that
+    looks like a prompt injection.
+5.  **With the extension installed**, type the request into the popup's **Session Intent Anchor** first.
+    The page then shows *"extension connected"*, the protected agent asks the extension before every
+    action, and each blocked action appears in the popup's history.
+
+The agent is simulated (it obeys every instruction it reads, which is exactly the weakness of real LLM
+agents) so the demo is offline and repeatable. Any real agent can use the same check: from a web page via
+`window.postMessage` (see `src/content/content-script.js`, "AGENT BRIDGE"), or in Node with
+`guardTools()` from `src/core/action/ActionGuard.js`.
+
+## ✅ Automated checks
+
+*   `npm test`: unit and integration tests (detector, action guard, demo agent).
+*   `npm run build && npm run test:e2e`: loads the built extension into a real Chrome (Chrome for Testing,
+    via Puppeteer), opens the test pages and the agent demo, and checks the live page.
+*   `npm run eval`: detection metrics on public datasets and the held-out email sets.

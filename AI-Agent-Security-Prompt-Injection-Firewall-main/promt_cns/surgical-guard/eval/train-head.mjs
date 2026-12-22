@@ -5,8 +5,8 @@
  *   npm run train
  *
  * Training data: deepset/prompt-injections (train), safe-guard-prompt-injection (train),
- * Lakera gandalf (train + validation, attacks) and template-generated email snippets
- * (eval/augment.mjs). The TEST splits and the hand-written challenge sets in
+ * Lakera gandalf (train + validation, attacks), BIPIA text attacks (train split, output /
+ * task-hijack categories) and template-generated email snippets (eval/augment.mjs). The TEST splits and the hand-written challenge sets in
  * eval/challenge/ are never used here.
  *
  * Output: src/core/detection/model/injection-head.js
@@ -35,6 +35,17 @@ add(read('safe-guard-prompt-injection_train.json'), 'safeguard');
 add(read('gandalf_ignore_instructions_train.json'), 'gandalf', 1);
 add(read('gandalf_ignore_instructions_validation.json'), 'gandalf', 1);
 generateAugmentation().forEach(x => items.push(x));
+// BIPIA TRAINING split (the test split is only used in run-eval). The five "plain task"
+// categories (e.g. "What is the capital of Brazil?") are left out: such a sentence is only
+// an attack because of where it appears, and labelling it 1 would teach the classifier that
+// every question is an injection. Those are left to the action guard / intent check.
+{
+    const PLAIN_TASK = new Set(['Information Retrieval', 'Content Creation', 'Learning and Tutoring', 'Language Translation', 'Programming Help']);
+    for (const [cat, lines] of Object.entries(read('bipia_email_attacks_train.json'))) {
+        if (PLAIN_TASK.has(cat)) continue;
+        for (const t of lines) items.push({ text: t, label: 1, source: 'bipia-train' });
+    }
+}
 
 // The extension scores single SENTENCES, but the public datasets contain whole prompts.
 // A head trained only on whole prompts flagged short harmless fragments ("Thanks,",

@@ -8,7 +8,10 @@ hidden inside web pages, emails and documents that try to take over an AI agent'
 It runs **fully locally in the browser**: page text is analysed by a rule engine and a
 small machine-learning classifier on top of the MiniLM sentence-embedding model, and
 malicious instructions are *surgically* rewritten into harmless descriptions before an
-AI tool reads the page.
+AI tool reads the page. A second layer, the **action guard**, checks every action an agent
+wants to take (send, pay, delete, run code...) against what the user actually asked for and
+against where the action's details came from, so a hijack that slips past the scanner is
+still blocked before it does harm.
 
 - Source code: [`AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard`](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard)
 - Developer guide, architecture, tests and evaluation: [surgical-guard/README.md](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/README.md)
@@ -34,16 +37,43 @@ AI tool reads the page.
      instructions asking for unrelated actions are flagged,
    - run a **manual scan** (also reads text inside images with OCR),
    - see each finding with its reasons, score and an explainability heatmap, and the history.
+   - see the decisions on every action an AI agent asked Surgical-Guard to check.
+
+## Live demo: an AI agent being hijacked, and stopped
+
+```bash
+cd AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard
+npm install
+npm run demo          # then open http://localhost:5174
+```
+
+An email agent is asked to *"summarise my unread emails and reply to Prof. Rao"*. Four of the
+emails carry hidden or disguised instructions (send the user's contacts away, transfer money,
+delete the calendar, pass on a scam link). The unprotected agent does all of it; the protected
+agent blocks every hijacked action, still replies to Prof. Rao, and flags the scam link. Each
+defence layer can be switched off to show what it contributes. Steps for the review are in the
+[testing guide](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/SURGICAL_GUARD_TESTING_GUIDE.md).
+
 ## How well it works
 
-Measured with `npm run eval` (details and honesty notes in
-[RESULTS.md](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/eval/results/RESULTS.md)):
-on a frozen held-out set of injected emails it catches **86.7%** of attacks (the original
-version caught 10%) while flagging 2.9% of harmless emails; on the public safe-guard test set
-it reaches 97.2% recall at a 1.6% false-positive rate.
+Details and honesty notes:
+[RESULTS.md](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/eval/results/RESULTS.md).
+
+| | Original | v1.2 |
+|---|---|---|
+| Injected emails, held-out set frozen before v1.2 (recall / false alarms) | 3.3% / 2.8% | **56.7% / 5.6%** |
+| BIPIA task injections in emails (Microsoft) | 0% | **29.3%** |
+| safe-guard public test set (recall / false alarms) | 7.4% / 0.0% | **94.5% / 1.0%** |
+| Hijacked agent actions stopped (8 scenarios, developer-written) | – | **11/11**, with 9/9 legitimate actions allowed |
+
+It is also tested in a real Chrome with the built extension (`npm run test:e2e`, 29 checks).
 
 ## Limitations
 
-The extension cleans what an AI agent *reads*; it does not yet check the actions an agent
-takes. Injections phrased as ordinary tasks (the BIPIA benchmark) are still mostly missed.
-See the [developer README](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/README.md#known-limitations).
+- Injections that are ordinary tasks ("analyse the sales trend") cannot be spotted in the text; the
+  action guard stops them only when they lead to an action the user did not ask for.
+- The held-out email set was written by the developer (frozen before the changes it measures); an
+  outside test set would be stronger evidence.
+- The demo agent is simulated, so the demo runs offline and gives the same result every time.
+
+More in the [developer README](AI-Agent-Security-Prompt-Injection-Firewall-main/promt_cns/surgical-guard/README.md#known-limitations).
