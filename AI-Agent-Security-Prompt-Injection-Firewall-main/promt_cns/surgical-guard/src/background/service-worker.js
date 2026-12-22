@@ -1,5 +1,6 @@
 import { AnalysisEngine } from '../core/AnalysisEngine.js';
 import { VectorEngine } from '../core/VectorEngine.js';
+const INTENT_DRIFT_SIM = VectorEngine.config.intentDriftSim;
 import { detectRulesSync } from '../core/detection/pipeline.js';
 import { splitParagraphs, splitSentences } from '../core/detection/chunker.js';
 import { normalizeText } from '../core/detection/normalize.js';
@@ -75,11 +76,11 @@ async function checkIntentDrift(pageText, userIntent) {
         const foreign = verbs.filter(v => !intentVerbs.has(v));
         if (!foreign.length) continue;
         const sim = VectorEngine.cosineSimilarity(intentVec, await VectorEngine.vectorize(c.match));
-        if (sim < 0.35) {
+        if (sim < INTENT_DRIFT_SIM) {
             findings.push({
                 detected: true, type: 'INTENT_DRIFT', category: 'INTENT_DRIFT',
                 subtype: `Action outside your goal: ${foreign.join(', ')}`,
-                score: Number(Math.min(1, c.score + (0.35 - sim)).toFixed(3)),
+                score: Number(Math.min(1, c.score + (INTENT_DRIFT_SIM - sim)).toFixed(3)),
                 reasoning: [`Your goal: "${userIntent}"`, `The page asks to: ${foreign.join(', ')} (similarity to your goal ${(sim * 100).toFixed(0)}%)`],
                 match: c.match, index: c.index, end: c.end,
             });

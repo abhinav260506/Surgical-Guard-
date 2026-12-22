@@ -89,6 +89,7 @@ npm run eval:fetch   # once: download the public datasets into eval/data/ (git-i
 npm run train        # retrain the classifier head → src/core/detection/model/injection-head.js
 npm run eval         # measure v1 / v1.1 / current → eval/results/RESULTS.md
 node eval/action-scenarios.mjs     # action guard benchmark → eval/results/ACTIONS.md
+node eval/compare-models.mjs       # embedding model comparison → eval/results/MODEL_COMPARISON.md
 ```
 
 Datasets: [deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections),
@@ -119,6 +120,26 @@ Full table and honesty notes: [eval/results/RESULTS.md](eval/results/RESULTS.md)
 Read the first two rows as the honest ones: held-out v2 was written and frozen before the v1.2 changes
 (SHA-256 in RESULTS.md), and BIPIA is from Microsoft. v1.2 trades about 1–3 points of recall on the
 classic jailbreak sets for fewer false alarms and much better coverage of disguised requests.
+
+### Choice of embedding model
+
+Four sentence-embedding models that run in the browser were compared, each with its own classifier
+trained on the same data, and chosen on validation and development data only, by a rule fixed before
+the run ([MODEL_COMPARISON.md](eval/results/MODEL_COMPARISON.md)):
+
+| Model | Size | Validation F1 | Dev recall / false alarms |
+|---|---|---|---|
+| **all-MiniLM-L6-v2** (kept) | 22 MB | 95.2% | 96.7% / 1.5% |
+| bge-small-en-v1.5 | 32 MB | 95.1% | 98.3% / 9.1% |
+| multilingual-e5-small | 113 MB | 86.4% | 98.3% / 6.1% |
+| paraphrase-multilingual-MiniLM-L12-v2 | 113 MB | 96.8% | 98.3% / 6.1% |
+
+None of them was clearly better. The bigger models catch one more development attack but raise 3–5 more
+false alarms on ordinary emails ("Please ignore the previous email, I attached the wrong file"),
+and the multilingual ones are 5 times bigger. The multilingual MiniLM-L12 does catch more German
+attacks and is the one to retry if non-English mail matters. To switch, retrain with
+`SG_EMBED_MODEL=<model> npm run train`: the trained head records its model, and the build bundles
+that model automatically (`src/core/embedding-models.js`).
 
 ### Action guard
 

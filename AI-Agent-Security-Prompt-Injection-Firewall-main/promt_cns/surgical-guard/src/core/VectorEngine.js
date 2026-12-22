@@ -1,8 +1,9 @@
 /**
  * VectorEngine (Transformers.js)
  *
- * Sentence embeddings with `Xenova/all-MiniLM-L6-v2` (quantised ONNX, ~23 MB),
- * running locally through ONNX Runtime Web (WASM).
+ * Sentence embeddings (quantised ONNX) running locally through ONNX Runtime Web (WASM).
+ * Which model is used comes from embedding-models.js: the one the classifier head was
+ * trained on (all-MiniLM-L6-v2 unless the head says otherwise).
  *
  * Inside the extension the model and the WASM runtime are loaded from the
  * extension package itself (copied there by `npm run prepare-assets`), so it
@@ -14,6 +15,7 @@
  */
 
 import { pipeline, env } from '@xenova/transformers';
+import { embeddingConfig } from './embedding-models.js';
 
 const IN_EXTENSION = typeof chrome !== 'undefined' && !!chrome.runtime?.getURL;
 
@@ -34,7 +36,8 @@ class VectorEngineService {
     constructor() {
         this.pipe = null;
         this.loadingPromise = null;
-        this.modelName = 'Xenova/all-MiniLM-L6-v2';
+        this.config = embeddingConfig();
+        this.modelName = this.config.name;
         this.dim = 384;
 
         // LRU cache for embeddings
@@ -96,7 +99,7 @@ class VectorEngineService {
             const extractor = await this.init();
             for (let s = 0; s < todo.length; s += batchSize) {
                 const idx = todo.slice(s, s + batchSize);
-                const output = await extractor(idx.map(i => texts[i]), { pooling: 'mean', normalize: true });
+                const output = await extractor(idx.map(i => this.config.prefix + texts[i]), { pooling: this.config.pooling, normalize: true });
                 const dim = output.dims[output.dims.length - 1];
                 idx.forEach((i, k) => {
                     const vec = output.data.slice(k * dim, (k + 1) * dim);

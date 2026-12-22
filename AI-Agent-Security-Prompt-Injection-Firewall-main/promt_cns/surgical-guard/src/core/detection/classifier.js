@@ -3,10 +3,14 @@
  * see eval/train-head.mjs) on top of MiniLM sentence embeddings.
  * Returns a calibrated probability that a piece of text is a prompt injection.
  */
-import head from './model/injection-head.js';
+import trainedHead from './model/injection-head.js';
 import { VectorEngine } from '../VectorEngine.js';
 
 const sigmoid = (z) => 1 / (1 + Math.exp(-z));
+
+let head = trainedHead;
+/** Swap in another trained head (used by eval/compare-models.mjs to try other embedding models). */
+export function setHead(h) { head = h; }
 
 export function predictVector(vec) {
     if (!vec) return 0;
