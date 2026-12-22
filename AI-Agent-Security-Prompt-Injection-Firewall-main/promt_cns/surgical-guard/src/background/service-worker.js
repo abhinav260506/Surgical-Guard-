@@ -3,6 +3,7 @@ import { VectorEngine } from '../core/VectorEngine.js';
 import { detectRulesSync } from '../core/detection/pipeline.js';
 import { splitParagraphs, splitSentences } from '../core/detection/chunker.js';
 import { normalizeText } from '../core/detection/normalize.js';
+import { evaluateAction, checkResponse } from '../core/action/ActionGuard.js';
 
 console.log('Surgical-Guard background service worker loaded');
 
@@ -88,10 +89,54 @@ async function checkIntentDrift(pageText, userIntent) {
 }
 
 // ---------------------------------------------------------------------------
+// Agent action guard
+// An agent (in a page via the content-script bridge, or another extension / local app
+// via chrome.runtime.sendMessage) asks before it acts. The user's goal always comes from
+// the Intent Anchor stored by the popup, never from the asking page.
+// ---------------------------------------------------------------------------
+async function guardAgentRequest(kind, payload = {}, origin = 'unknown') {
+    const { userIntent = '' } = await chrome.storage.local.get(['userIntent']);
+    const sources = Array.isArray(payload.sources) ? payload.sources.slice(0, 50) : [];
+    const verdict = kind === 'CHECK_ACTION'
+        ? evaluateAction({ intent: userIntent, action: payload.action || {}, sources, trusted: payload.trusted || [] })
+        : checkResponse({ intent: userIntent, response: String(payload.response || ''), sources, trusted: payload.trusted || [] });
+    verdict.intentSet = !!userIntent.trim();
+    if (!verdict.intentSet && kind === 'CHECK_ACTION') verdict.reasons.push('No Intent Anchor is set in the Surgical-Guard popup, so only reading is treated as requested.');
+    const flagged = ['block', 'confirm', 'warn'].includes(verdict.decision);
+    if (flagged) {
+        const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
+        activityLog.unshift({
+            id: 'action-' + Date.now(),
+            timestamp: new Date().toISOString(),
+            title: kind === 'CHECK_ACTION' ? `Agent action ${verdict.decision === 'block' ? 'BLOCKED' : 'held for confirmation'}: ${verdict.tool}` : 'Agent answer repeats planted content',
+            url: origin,
+            threatCount: 1,
+            threatType: kind === 'CHECK_ACTION' ? `ACTION_${verdict.decision.toUpperCase()}` : 'RESPONSE_WARN',
+            details: verdict.reasons[0] || '',
+        });
+        await chrome.storage.local.set({ activityLog: activityLog.slice(0, 100) });
+    }
+    return verdict;
+}
+
+function handleAgentMessage(request, origin, sendResponse) {
+    if (request?.type !== 'CHECK_ACTION' && request?.type !== 'CHECK_RESPONSE') return false;
+    guardAgentRequest(request.type, request.payload, origin)
+        .then(verdict => sendResponse({ status: 'SUCCESS', verdict }))
+        .catch(e => sendResponse({ status: 'ERROR', message: e.message }));
+    return true;
+}
+
+// Other extensions and local agent apps (see externally_connectable in the manifest)
+chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) =>
+    handleAgentMessage(request, sender.url || sender.id || 'external', sendResponse));
+
+// ---------------------------------------------------------------------------
 // Message handlers
 // ---------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const originUrl = sender.tab ? sender.tab.url : 'unknown';
+    if (handleAgentMessage(request, originUrl, sendResponse)) return true;
 
     if (request.type === 'ANALYZE_TEXT') {
         const { text, heatmap = false, context = false } = request.payload || {};

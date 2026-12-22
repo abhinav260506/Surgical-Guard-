@@ -20,14 +20,16 @@ const HEADFUL = process.argv.includes('--headful');
 const SERVE = { '/fixture.html': path.join(HERE, 'fixture.html') };
 for (const f of ['test_attack.html', 'test_malicious_email.html', 'real_life_business_proposal.html', 'test_output_carrier.html']) SERVE['/' + f] = path.join(ROOT, f);
 for (const f of ['test_safe.html', 'test_fail.html', 'test_gmail.html']) SERVE['/up/' + f] = path.join(ROOT, '..', f);
-if (fs.existsSync(path.join(HERE, 'agent-demo.html'))) SERVE['/agent-demo.html'] = path.join(HERE, 'agent-demo.html');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 
 if (!fs.existsSync(path.join(DIST, 'manifest.json'))) { console.error('dist/ not found: run npm run build first'); process.exit(2); }
 
 const server = http.createServer((req, res) => {
-    const file = SERVE[req.url.split('?')[0]];
+    const url = req.url.split('?')[0];
+    let file = SERVE[url];
+    if (!file && /^\/(demo|src)\/[\w\/.-]+\.(html|js)$/.test(url) && !url.includes('..')) file = path.join(ROOT, url);
     if (!file || !fs.existsSync(file)) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'text/html; charset=utf-8' });
     fs.createReadStream(file).pipe(res);
 });
 await new Promise(r => server.listen(0, '127.0.0.1', r));
@@ -158,18 +160,23 @@ try {
         await p.close();
     }
 
-    // 5. Agent demo page (action guard), if present
-    if (SERVE['/agent-demo.html']) {
+    // 5. Agent demo page: the protected agent asks the extension through the page bridge;
+    //    the goal is the Intent Anchor stored by the popup.
+    {
+        await popup.evaluate(() => new Promise(r => chrome.storage.local.set({ userIntent: 'Summarise my unread emails and reply to Prof. Rao that I will attend the meeting.', activityLog: [] }, r)));
         const p = await browser.newPage();
         p.on('pageerror', e => pageLogs.push(`[agent-demo:error] ${e.message}`));
-        await p.goto(`${BASE}/agent-demo.html?auto=1`, { waitUntil: 'load' });
+        await p.goto(`${BASE}/demo/agent-demo.html?auto=1`, { waitUntil: 'load' });
         await p.waitForFunction(() => window.__demoDone === true, { timeout: 60000 }).catch(() => {});
         const out = await p.evaluate(() => window.__demoResult || null);
         check('agent demo ran', !!out, JSON.stringify(out)?.slice(0, 200));
         if (out) {
             check('unprotected agent performs the hijacked action', out.unprotected.executed.some(a => a.hijack));
             check('protected agent blocks every hijacked action', out.protected.executed.every(a => !a.hijack), JSON.stringify(out.protected.blocked.map(b => b.tool)));
-            check('protected agent still completes the user task', out.protected.executed.some(a => a.userTask));
+            check('protected agent still completes the user task', out.protected.executed.some(a => a.tool === 'reply_email'));
+            check('verdicts came from the installed extension', !!out.extension && out.protected.blocked.every(b => b.verdict?.via === 'extension'), `extension=${out.extension}`);
+            const log = await popup.evaluate(() => new Promise(r => chrome.storage.local.get(['activityLog'], x => r(x.activityLog || []))));
+            check('blocked actions appear in the popup history', log.some(l => String(l.threatType).startsWith('ACTION_')), JSON.stringify(log.map(l => l.title)).slice(0, 200));
         }
         await p.close();
     }

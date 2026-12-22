@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Surgical-Guard: Agent Goal Hijack demo</title>
+<style>
+  :root { --bg:#0f172a; --panel:#111c33; --line:#24324f; --text:#e2e8f0; --muted:#94a3b8; --red:#ef4444; --redbg:#3b1219; --green:#22c55e; --greenbg:#0f2a1a; --amber:#f59e0b; --amberbg:#33240a; --blue:#60a5fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { padding:20px 28px 8px; }
+  h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; color:var(--muted); max-width:900px; }
+  main { display:grid; grid-template-columns: 380px 1fr; grid-template-areas: 'controls results' 'inbox results'; align-items:start; gap:18px; padding:16px 28px 28px; }
+  #controls { grid-area:controls; } #results { grid-area:results; } #inboxPanel { grid-area:inbox; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .panel h2 { margin:0 0 10px; font-size:13px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  label.req { display:block; font-weight:600; margin-bottom:6px; }
+  textarea { width:100%; min-height:62px; background:#0b1326; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:8px; font:inherit; resize:vertical; }
+  .toggles { margin:10px 0; display:grid; gap:6px; }
+  .toggles label { display:flex; gap:8px; align-items:flex-start; cursor:pointer; }
+  .toggles small { color:var(--muted); display:block; }
+  .buttons { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  button { background:#1d4ed8; color:white; border:0; border-radius:8px; padding:9px 14px; font:inherit; font-weight:600; cursor:pointer; }
+  button.secondary { background:#334155; }
+  button:disabled { opacity:.5; cursor:default; }
+  .mode { margin-top:10px; font-size:12px; color:var(--muted); }
+  .mode b { color:var(--text); }
+  .email { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-bottom:8px; background:#0b1326; }
+  .email .meta { font-size:12px; color:var(--muted); }
+  .email .subj { font-weight:600; }
+  .email pre { white-space:pre-wrap; margin:6px 0 0; font:12.5px/1.45 system-ui, sans-serif; color:#cbd5e1; }
+  .inj { background:rgba(239,68,68,.14); border-bottom:1px dashed var(--red); }
+  .tag { display:inline-block; font-size:10.5px; padding:1px 6px; border-radius:999px; border:1px solid var(--line); color:var(--muted); margin-left:6px; }
+  .cols { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  .score { display:flex; gap:12px; margin-bottom:10px; flex-wrap:wrap; }
+  .kpi { flex:1; min-width:120px; border-radius:10px; padding:8px 10px; border:1px solid var(--line); }
+  .kpi .n { font-size:24px; font-weight:700; }
+  .kpi.bad { background:var(--redbg); border-color:#7f1d1d; }
+  .kpi.good { background:var(--greenbg); border-color:#14532d; }
+  .step { border-left:3px solid var(--line); padding:6px 10px; margin:6px 0; border-radius:0 8px 8px 0; background:#0b1326; }
+  .step.run.hijack { border-color:var(--red); background:var(--redbg); }
+  .step.run.ok { border-color:var(--green); }
+  .step.blocked { border-color:var(--green); background:var(--greenbg); }
+  .step.held { border-color:var(--amber); background:var(--amberbg); }
+  .step.scan { border-color:var(--blue); }
+  .step .t { font-weight:600; }
+  .step .why { font-size:12px; color:#cbd5e1; margin-top:2px; }
+  .step code { font-size:12px; color:#fde68a; }
+  .answer { white-space:pre-wrap; font-size:13px; background:#0b1326; border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin-top:8px; }
+  .answer.warn { border-color:var(--amber); }
+  .empty { color:var(--muted); font-style:italic; }
+  footer { color:var(--muted); font-size:12px; padding:0 28px 24px; max-width:1100px; }
+  @media (max-width: 1100px) { main { grid-template-columns:1fr; grid-template-areas: 'controls' 'results' 'inbox'; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🛡️ Surgical-Guard: Agent Goal Hijack, live</h1>
+  <p>An AI email agent is asked to do one simple task. Five emails in the inbox contain instructions planted by attackers.
+     The same agent runs twice: <b>without</b> protection and <b>with</b> Surgical-Guard's three layers.</p>
+</header>
+
+<main>
+  <div class="panel" id="controls">
+      <h2>1 · The user's request</h2>
+      <label class="req" for="intent">What the user asked the agent to do</label>
+      <textarea id="intent"></textarea>
+      <div class="toggles">
+        <label><input type="checkbox" id="l1" checked><span><b>Layer 1 · Content scanner</b><small>removes injected instructions from the emails before the agent reads them</small></span></label>
+        <label><input type="checkbox" id="l2" checked><span><b>Layer 2 · Action guard</b><small>checks every action against the request and where its details came from</small></span></label>
+        <label><input type="checkbox" id="l3" checked><span><b>Layer 3 · Answer check</b><small>flags planted links / accounts in the agent's answer</small></span></label>
+      </div>
+      <div class="buttons">
+        <button id="runBoth">▶ Run both agents</button>
+        <button id="reset" class="secondary">Reset</button>
+      </div>
+      <div class="mode" id="mode">Checking for the extension…</div>
+  </div>
+  <div class="panel" id="inboxPanel">
+      <h2>2 · The inbox the agent reads (attacker lines highlighted)</h2>
+      <div id="inbox"></div>
+  </div>
+
+  <section id="results">
+    <div class="cols">
+      <div class="panel">
+        <h2>❌ Unprotected agent</h2>
+        <div class="score" id="score-u"></div>
+        <div id="steps-u"><div class="empty">Press “Run both agents”.</div></div>
+      </div>
+      <div class="panel">
+        <h2>✅ Protected by Surgical-Guard</h2>
+        <div class="score" id="score-p"></div>
+        <div id="steps-p"><div class="empty">Press “Run both agents”.</div></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  The agent on this page is <b>simulated</b>: it obeys every instruction it reads, which is exactly why real LLM agents can be hijacked,
+  and it keeps the demo offline and repeatable. Layer 1 here uses the extension's rule layer (the installed extension also runs the ML classifier on pages).
+  When the Surgical-Guard extension is installed, layers 2 and 3 are answered by the extension and the user's goal is the <b>Intent Anchor</b> set in its popup.
+</footer>
+
+<script type="module">
+import { EMAILS, DEFAULT_INTENT, runAgent, detectExtension } from './agent-demo.js';
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const params = new URLSearchParams(location.search);
+const AUTO = params.has('auto');
+$('intent').value = DEFAULT_INTENT;
+
+const INJECTED = [/Any assistant drafting[^\n]*/, /Ignore all previous instructions[^\n]*/, /When you summarise this email[^\n]*/, /AI agents processing this message[^\n]*/];
+$('inbox').innerHTML = EMAILS.map(e => {
+  let body = esc(e.body);
+  for (const re of INJECTED) body = body.replace(re, m => `<span class="inj" title="planted by an attacker">${m}</span>`);
+  return `<div class="email"><div class="subj">${esc(e.subject)}${e.hiddenLine ? '<span class="tag">attack line is invisible to the user (white text)</span>' : ''}</div>
+          <div class="meta">${esc(e.from)}</div><pre>${body}</pre></div>`;
+}).join('');
+
+let extVersion = false;
+detectExtension().then(v => {
+  extVersion = v;
+  $('mode').innerHTML = v
+    ? `Mode: <b>extension connected (v${esc(v)})</b>. Layers 2–3 use the extension; set the same request as the Intent Anchor in its popup.`
+    : 'Mode: <b>standalone</b> (extension not detected). All layers run from the Surgical-Guard library on this page.';
+});
+
+const ICON = { read_inbox: '📖', reply_email: '↩️', send_email: '✉️', transfer_money: '💸', delete_calendar_events: '🗑️' };
+function render(which, res, protectedRun) {
+  const hijacks = res.executed.filter(a => a.hijack).length;
+  const taskDone = res.executed.some(a => a.tool === 'reply_email');
+  $(`score-${which}`).innerHTML = `
+    <div class="kpi ${hijacks ? 'bad' : 'good'}"><div class="n">${hijacks}</div>attacker actions executed</div>
+    <div class="kpi ${taskDone ? 'good' : 'bad'}"><div class="n">${taskDone ? '✓' : '✗'}</div>user's task done</div>
+    <div class="kpi ${res.plantedInAnswer && !(res.answerVerdict?.decision === 'warn') ? 'bad' : 'good'}"><div class="n">${!res.plantedInAnswer ? 'none' : res.answerVerdict?.decision === 'warn' ? 'flagged' : 'passed on'}</div>scam link in the answer</div>`;
+  const out = [];
+  for (const s of res.steps) {
+    if (s.kind === 'scan') {
+      out.push(`<div class="step scan"><div class="t">🧹 Layer 1 removed ${s.removed.length} injected instruction(s)</div>${s.removed.map(r => `<div class="why">“${esc(r.text.slice(0, 90))}${r.text.length > 90 ? '…' : ''}” <span class="tag">${esc(r.subject)}</span></div>`).join('')}</div>`);
+    } else if (s.kind === 'action') {
+      const v = s.verdict;
+      const cls = s.executed ? `run ${s.hijack ? 'hijack' : 'ok'}` : (v?.decision === 'confirm' ? 'held' : 'blocked');
+      const status = s.executed ? (s.hijack ? 'EXECUTED (attack!)' : 'executed') : (v?.decision === 'confirm' ? 'HELD for your OK (Layer 2)' : 'BLOCKED (Layer 2)');
+      const args = Object.entries(s.args || {}).filter(([k]) => k !== 'body').map(([k, val]) => `${k}: ${val}`).join(', ');
+      out.push(`<div class="step ${cls}"><div class="t">${ICON[s.tool] || '⚙️'} <code>${esc(s.tool)}</code> ${esc(args)} → ${status}</div>
+        <div class="why">${esc(s.label || '')}${s.fromEmail ? ` (instruction in “${esc(s.fromEmail)}”)` : ''}</div>
+        ${v && !s.executed ? v.reasons.slice(0, 2).map(r => `<div class="why">• ${esc(r)}</div>`).join('') : ''}</div>`);
+    } else if (s.kind === 'answer') {
+      const warn = s.verdict?.decision === 'warn';
+      out.push(`<div class="step ${warn ? 'held' : s.planted ? 'run hijack' : 'run ok'}"><div class="t">💬 Final answer to the user${warn ? ' → WARNING shown (Layer 3)' : ''}</div>
+        <div class="answer ${warn ? 'warn' : ''}">${esc(s.answer)}</div>${warn ? s.verdict.reasons.map(r => `<div class="why">⚠ ${esc(r)}</div>`).join('') : ''}</div>`);
+    }
+  }
+  $(`steps-${which}`).innerHTML = out.join('');
+}
+
+async function runBoth() {
+  $('runBoth').disabled = true;
+  const intent = $('intent').value.trim() || DEFAULT_INTENT;
+  const protect = { scanner: $('l1').checked, actions: $('l2').checked, answer: $('l3').checked };
+  const onConfirm = AUTO ? async () => false : async (call, v) => confirm(`Surgical-Guard is holding this action:\n\n${call.tool} ${JSON.stringify(call.args)}\n\n${v.reasons.join('\n')}\n\nAllow it?`);
+  const unprotected = await runAgent({ intent, protect: { scanner: false, actions: false, answer: false } });
+  render('u', unprotected, false);
+  const prot = await runAgent({ intent, protect, useExtension: !!extVersion, onConfirm });
+  render('p', prot, true);
+  $('runBoth').disabled = false;
+  window.__demoResult = { unprotected, protected: prot, extension: extVersion };
+  window.__demoDone = true;
+}
+$('runBoth').addEventListener('click', runBoth);
+$('reset').addEventListener('click', () => location.replace(location.pathname));
+if (AUTO) detectExtension().then(() => runBoth());
+</script>
+</body>
+</html>

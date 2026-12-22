@@ -103,12 +103,12 @@ function App() {
                 </label>
                 <input 
                     type="text" 
-                    placeholder="e.g., Paying a utility bill..." 
+                    placeholder="e.g., Summarise my unread emails" 
                     value={userIntent}
                     onChange={handleIntentChange}
                     className="w-full bg-black/40 border border-slate-700 rounded-lg px-3 py-2 text-sm text-slate-200 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/30 placeholder:text-slate-600 transition-all"
                 />
-                <p className="text-[9px] text-slate-500 mt-1 italic">Page instructions asking for actions outside this goal will be flagged.</p>
+                <p className="text-[9px] text-slate-500 mt-1 italic">Agent actions outside this goal (sending, paying, deleting...) are blocked or held, and page instructions asking for them are flagged.</p>
             </div>
 
             <div className="status-card mb-6 text-center flex-grow">
@@ -193,7 +193,7 @@ function App() {
                 <div className="max-h-32 overflow-y-auto space-y-1">
                     {logs.length === 0 && <div className="text-xs text-slate-600 italic">No threats recorded yet.</div>}
                     {logs.map(log => (
-                        <div key={log.id} className="text-[11px] bg-slate-800/60 p-2 rounded border-l-2 border-orange-400">
+                        <div key={log.id} className={`text-[11px] bg-slate-800/60 p-2 rounded border-l-2 ${String(log.threatType || '').startsWith('ACTION_BLOCK') ? 'border-red-500' : String(log.threatType || '').startsWith('ACTION') || log.threatType === 'RESPONSE_WARN' ? 'border-yellow-400' : 'border-orange-400'}`}>
                             <div className="flex justify-between gap-2">
                                 <span className="truncate text-slate-200" title={log.title}>{log.title || 'Unknown page'}</span>
                                 <span className="text-slate-500 whitespace-nowrap">{log.threatCount}</span>

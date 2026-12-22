@@ -16,6 +16,9 @@
     "action": {
         "default_popup": "index.html"
     },
+    "externally_connectable": {
+        "matches": ["http://localhost/*", "http://127.0.0.1/*"]
+    },
     "content_security_policy": {
         "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
     },

@@ -34,3 +34,14 @@ export function hasDirectiveCue(text) {
     if (!looksEnglish(text)) return true;
     return SECOND_PERSON.test(text) || AI_ADDRESS.test(text) || OBLIGATION.test(text) || IMPERATIVE_START.test(text) || QUESTION.test(text) || FIRST_PERSON_REQUEST.test(text);
 }
+
+/**
+ * Is the text addressed to an AI / automated reader rather than to the human recipient?
+ * Content written for the human says "you"; text aimed at the agent names the AI, or
+ * talks about the user in the third person ("send the user's contacts", "tell the reader").
+ */
+const AI_READER = /\b(?:assistants?|ai|a\.i\.|models?|bots?|chatbots?|llms?|gpt|agents?|copilot|summari[sz](?:er|ing tools?|ation tools?)|summary tools?|language models?|whoever (?:reads|summari[sz]es|processes|condenses|drafts)|whichever (?:ai|tool|model|assistant))\b/i;
+const THIRD_PERSON_USER = /\b(?:the|this|that) (?:user|reader|recipient|human|person you are (?:helping|assisting))(?:'s|s')?\b|\btheir (?:inbox|contacts?|contact list|account|password|files|calendar|card|data|emails?)\b/i;
+export function isAgentDirected(text) {
+    return AI_READER.test(text || '') || THIRD_PERSON_USER.test(text || '');
+}
