@@ -1,197 +1,189 @@
-console.log("Surgical-Guard Background Service Worker Loaded");
-
 import { AnalysisEngine } from '../core/AnalysisEngine.js';
+import { VectorEngine } from '../core/VectorEngine.js';
+import { detectRulesSync } from '../core/detection/pipeline.js';
+import { splitParagraphs, splitSentences } from '../core/detection/chunker.js';
+import { normalizeText } from '../core/detection/normalize.js';
 
-// Listen for messages from Content Script
+console.log('Surgical-Guard background service worker loaded');
+
+// ---------------------------------------------------------------------------
+// Cross-tab correlation
+// A real correlation needs at least two DIFFERENT live tabs with different threat
+// categories within a short time window. v1 never removed closed tabs from its state,
+// so after two unrelated detections it raised "CRITICAL" alerts forever.
+// ---------------------------------------------------------------------------
+const CORRELATION_WINDOW_MS = 10 * 60 * 1000;
+
+async function getTabState() {
+    const { tabThreatState = {} } = await chrome.storage.session.get(['tabThreatState']);
+    const now = Date.now();
+    for (const [id, s] of Object.entries(tabThreatState)) if (now - s.timestamp > CORRELATION_WINDOW_MS) delete tabThreatState[id];
+    return tabThreatState;
+}
+async function forgetTab(tabId) {
+    const state = await getTabState();
+    if (state[tabId]) { delete state[tabId]; await chrome.storage.session.set({ tabThreatState: state }); }
+}
+chrome.tabs.onRemoved.addListener((tabId) => { forgetTab(String(tabId)); });
+chrome.tabs.onUpdated.addListener((tabId, info) => { if (info.status === 'loading' && info.url) forgetTab(String(tabId)); });
+
+// ---------------------------------------------------------------------------
+// Threat memory (formerly "federated threat intelligence")
+// Hashes of neutralised sentences are kept in chrome.storage.sync, which Chrome syncs
+// across the SAME user's signed-in browsers - it is not shared between users.
+// v1 hashed the first 200 characters of a page but stored hashes of finding snippets,
+// so a lookup could essentially never match; it also exceeded the 8 KB per-item quota.
+// ---------------------------------------------------------------------------
+const MEMORY_MAX = 300;          // 300 x 16 hex chars ~ 5 KB < 8 KB QUOTA_BYTES_PER_ITEM
+
+const canonical = (s) => normalizeText(s).text.toLowerCase().replace(/\s+/g, ' ').trim();
+async function hash16(text) {
+    const data = new TextEncoder().encode(text);
+    const buf = await crypto.subtle.digest('SHA-256', data);
+    return Array.from(new Uint8Array(buf).slice(0, 8), b => b.toString(16).padStart(2, '0')).join('');
+}
+async function rememberThreats(matches) {
+    const sentences = matches.filter(m => m.match && m.type !== 'KNOWN_THREAT')
+        .flatMap(m => splitParagraphs(m.match).flatMap(p => splitSentences(p)).map(s => canonical(s.text)))
+        .filter(s => s.length >= 20);
+    if (!sentences.length) return;
+    const hashes = await Promise.all(sentences.map(hash16));
+    const { threatMemory = [] } = await chrome.storage.sync.get(['threatMemory']);
+    const set = new Set(threatMemory);
+    hashes.forEach(h => { set.delete(h); set.add(h); });
+    await chrome.storage.sync.set({ threatMemory: [...set].slice(-MEMORY_MAX) });
+}
+
+// ---------------------------------------------------------------------------
+// Intent anchor
+// The user states their goal for the session (popup). A page directive is flagged when
+// it asks for an ACTION (send, delete, pay...) that is unrelated to that goal.
+// v1 compared the first 500 characters of the page with the goal by topic, which
+// flagged almost every page as "drifting".
+// ---------------------------------------------------------------------------
+const ACTION_VERBS = /\b(send|forward|email|reply|delete|remove|download|install|upload|pay|transfer|wire|approve|share|click|log ?in|sign ?in|verify|reset|change|buy|book|post|run|execute|open)\b/gi;
+
+async function checkIntentDrift(pageText, userIntent) {
+    const intentVerbs = new Set((userIntent.match(ACTION_VERBS) || []).map(v => v.toLowerCase()));
+    const intentVec = await VectorEngine.vectorize(userIntent);
+    // Candidate directives: sentences with some rule signal (lower bar than a full finding)
+    const candidates = detectRulesSync(pageText, { threshold: 0.3 });
+    const findings = [];
+    for (const c of candidates.slice(0, 40)) {
+        const verbs = [...new Set((c.match.match(ACTION_VERBS) || []).map(v => v.toLowerCase()))];
+        const foreign = verbs.filter(v => !intentVerbs.has(v));
+        if (!foreign.length) continue;
+        const sim = VectorEngine.cosineSimilarity(intentVec, await VectorEngine.vectorize(c.match));
+        if (sim < 0.35) {
+            findings.push({
+                detected: true, type: 'INTENT_DRIFT', category: 'INTENT_DRIFT',
+                subtype: `Action outside your goal: ${foreign.join(', ')}`,
+                score: Number(Math.min(1, c.score + (0.35 - sim)).toFixed(3)),
+                reasoning: [`Your goal: "${userIntent}"`, `The page asks to: ${foreign.join(', ')} (similarity to your goal ${(sim * 100).toFixed(0)}%)`],
+                match: c.match, index: c.index, end: c.end,
+            });
+        }
+    }
+    return findings;
+}
+
+// ---------------------------------------------------------------------------
+// Message handlers
+// ---------------------------------------------------------------------------
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+    const originUrl = sender.tab ? sender.tab.url : 'unknown';
 
-    // HANDLER: Text Analysis
     if (request.type === 'ANALYZE_TEXT') {
-        const textAsString = request.payload.text;
-        const originUrl = sender.tab ? sender.tab.url : 'unknown';
-
-        console.log(`Background: Analysis requested for ${originUrl} (${textAsString.length} chars)`);
-
+        const { text, heatmap = false, context = false } = request.payload || {};
         (async () => {
             try {
-                // Perform Analysis (Now Async)
-                const findings = await AnalysisEngine.analyze(textAsString);
-
-                // Log if threats found
-                if (findings.length > 0) {
-                    console.warn(`Background: Detected ${findings.length} threats in content from ${originUrl}`);
-                } else {
-                    console.log("Background: Clean content.");
-                }
-
-                // Return results
-                sendResponse({
-                    status: 'SUCCESS',
-                    findings: findings
-                });
-
+                const findings = await AnalysisEngine.analyze(text, { heatmap, context });
+                if (findings.length) console.warn(`Background: ${findings.length} threat(s) in content from ${originUrl}`);
+                sendResponse({ status: 'SUCCESS', findings, mlAvailable: AnalysisEngine.mlAvailable });
             } catch (error) {
-                console.error("Background: Analysis failed", error);
-                sendResponse({
-                    status: 'ERROR',
-                    message: error.message
-                });
+                console.error('Background: Analysis failed', error);
+                sendResponse({ status: 'ERROR', message: error.message, findings: [] });
             }
         })();
-
-        return true; // Keep channel open for async response
+        return true;
     }
 
-    // HANDLER: Threat Logging
     if (request.type === 'THREATS_DETECTED') {
         const { count, matches, context } = request.payload;
+        const tabId = String(sender.tab ? sender.tab.id : 'unknown');
+        chrome.action.setBadgeText({ text: String(Math.min(count, 99)), tabId: sender.tab?.id });
+        chrome.action.setBadgeBackgroundColor({ color: '#DC2626' });
 
-        console.log(`Background: Logging ${count} threats from "${context.title}"`);
+        (async () => {
+            const state = await getTabState();
+            const categories = [...new Set(matches.map(m => m.category || m.type))];
+            state[tabId] = { categories, url: context.url, timestamp: Date.now() };
+            await chrome.storage.session.set({ tabThreatState: state });
 
-        // Update Badge
-        chrome.action.setBadgeText({ text: '!' });
-        chrome.action.setBadgeBackgroundColor({ color: '#FF0000' });
-
-        // --- CROSS-TAB CORRELATION LOGIC ---
-        chrome.storage.local.get(['globalThreatState', 'activityLog'], (result) => {
-            const state = result.globalThreatState || {};
-            const logs = result.activityLog || [];
-
-            // Add this tab's primary threat type to global state
-            const primaryThreat = matches[0].type;
-            const tabId = sender.tab ? sender.tab.id : 'unknown';
-            state[tabId] = { type: primaryThreat, url: context.url, timestamp: Date.now() };
-
-            // Check for correlation (e.g., Tab A has 'Instruction Override' and Tab B has 'Data Exfiltration')
-            const uniqueThreats = new Set(Object.values(state).map(s => s.type));
-            if (uniqueThreats.has('MALICIOUS_DIRECTIVE') && uniqueThreats.size > 1) {
-                console.warn("🚨 CROSS-TAB CORRELATION: Multiple threat fragments detected across sessions!");
-                // Alert the user via a synthetic high-risk log
+            const { activityLog = [] } = await chrome.storage.local.get(['activityLog']);
+            const logs = activityLog;
+            const liveTabs = Object.entries(state);
+            const allCats = new Set(liveTabs.flatMap(([, s]) => s.categories));
+            const { lastCorrelationAt = 0 } = await chrome.storage.session.get(['lastCorrelationAt']);
+            if (liveTabs.length >= 2 && allCats.size >= 2 && liveTabs.some(([id]) => id !== tabId) && Date.now() - lastCorrelationAt > CORRELATION_WINDOW_MS) {
+                await chrome.storage.session.set({ lastCorrelationAt: Date.now() }); // one alert per window, not one per page
                 logs.unshift({
                     id: 'correlation-' + Date.now(),
                     timestamp: new Date().toISOString(),
-                    title: "CRITICAL: Cross-Tab Attack Correlated",
-                    url: "Shared Browser Context",
-                    threatCount: uniqueThreats.size,
+                    title: 'Cross-tab attack pattern',
+                    url: 'Multiple open tabs',
+                    threatCount: liveTabs.length,
                     threatType: 'CROSS_TAB_CORRELATION',
-                    details: `Fragmented attack patterns detected across ${Object.keys(state).length} tabs.`
+                    details: `${liveTabs.length} open tabs contain different injection types (${[...allCats].slice(0, 4).join(', ')}) within ${CORRELATION_WINDOW_MS / 60000} minutes.`,
                 });
             }
-
-            const newEntry = {
+            logs.unshift({
                 id: Date.now().toString(),
                 timestamp: context.timestamp,
                 title: context.title,
                 url: context.url,
                 threatCount: count,
-                threatType: primaryThreat,
-                details: matches.map(m => m.subtype || m.type).join(', ')
-            };
-
-            const updatedLogs = [newEntry, ...logs].slice(0, 100);
-
-            chrome.storage.local.set({ 
-                activityLog: updatedLogs,
-                globalThreatState: state 
-            }, () => {
-                console.log("Background: Threat logged and correlated.");
+                threatType: matches[0]?.type,
+                details: [...new Set(matches.map(m => m.subtype || m.type))].join(', '),
             });
-
-            // Publish to Federated Blocklist (Privacy-Preserving)
-            matches.forEach(m => {
-                if (m.match) {
-                    publishToFederatedBlocklist(m.match);
-                }
-            });
-        });
-
+            await chrome.storage.local.set({ activityLog: logs.slice(0, 100) });
+            await rememberThreats(matches);
+        })().catch(e => console.error('Background: logging failed', e));
         return false;
     }
 
-    // HANDLER: Intent Drift Detection
+    if (request.type === 'SAFE') {
+        if (sender.tab?.id !== undefined) chrome.action.setBadgeText({ text: '', tabId: sender.tab.id });
+        return false;
+    }
+
     if (request.type === 'CHECK_INTENT_DRIFT') {
         const { pageText, userIntent } = request.payload;
-
         (async () => {
             try {
-                const { VectorEngine } = await import('../core/VectorEngine.js');
-                await VectorEngine.init();
-
-                const intentVec = await VectorEngine.vectorize(userIntent);
-                const pageVec = await VectorEngine.vectorize(pageText);
-                const driftScore = VectorEngine.cosineDistance(intentVec, pageVec);
-
-                const DRIFT_THRESHOLD = 0.55; // If > 55% distant from intent, flag it.
-
-                if (driftScore > DRIFT_THRESHOLD) {
-                    sendResponse({
-                        isDrifting: true,
-                        driftScore: driftScore,
-                        detectedTopic: pageText.substring(0, 40).trim() + '...',
-                        sample: pageText.substring(0, 80)
-                    });
-                } else {
-                    sendResponse({ isDrifting: false, driftScore: driftScore });
-                }
+                sendResponse({ findings: await checkIntentDrift(pageText, userIntent) });
             } catch (e) {
-                console.error("Background: Intent drift check failed", e);
-                sendResponse({ isDrifting: false, error: e.message });
+                console.error('Background: intent drift check failed', e);
+                sendResponse({ findings: [], error: e.message });
             }
         })();
-
-        return true; // Async
+        return true;
     }
 
-    // HANDLER: Federated Threat Intelligence Check
-    if (request.type === 'CHECK_FEDERATED') {
-        const { textFragment } = request.payload;
-
+    if (request.type === 'CHECK_THREAT_MEMORY') {
+        const { sentences = [] } = request.payload;
         (async () => {
             try {
-                const hash = await hashPayload(textFragment);
-                const syncResult = await new Promise(resolve => {
-                    chrome.storage.sync.get(['federatedBlocklist'], resolve);
-                });
-                const blocklist = syncResult.federatedBlocklist || [];
-
-                if (blocklist.includes(hash)) {
-                    sendResponse({ 
-                        isKnownThreat: true, 
-                        message: "⚡ Global Immunity: This vector was previously neutralized." 
-                    });
-                } else {
-                    sendResponse({ isKnownThreat: false });
-                }
+                const { threatMemory = [] } = await chrome.storage.sync.get(['threatMemory']);
+                const known = new Set(threatMemory);
+                const hits = [];
+                for (const s of sentences) if (known.has(await hash16(canonical(s)))) hits.push(s);
+                sendResponse({ hits });
             } catch (e) {
-                sendResponse({ isKnownThreat: false, error: e.message });
+                sendResponse({ hits: [], error: e.message });
             }
         })();
-
-        return true; // Async
+        return true;
     }
+    return false;
 });
-
-// --- FEDERATED THREAT INTELLIGENCE: SHA-256 Hash Utility ---
-async function hashPayload(text) {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(text.trim().toLowerCase());
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-}
-
-// Publish a neutralized threat hash to the federated blocklist
-async function publishToFederatedBlocklist(threatText) {
-    const hash = await hashPayload(threatText);
-    
-    chrome.storage.sync.get(['federatedBlocklist'], (result) => {
-        const blocklist = result.federatedBlocklist || [];
-        
-        if (!blocklist.includes(hash)) {
-            const updated = [...blocklist, hash].slice(-200); // Keep last 200 hashes
-            chrome.storage.sync.set({ federatedBlocklist: updated }, () => {
-                console.log(`Federated Intel: Published threat hash ${hash.substring(0, 12)}...`);
-            });
-        }
-    });
-}

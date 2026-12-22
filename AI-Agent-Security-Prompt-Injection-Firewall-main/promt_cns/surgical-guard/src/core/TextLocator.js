@@ -57,6 +57,12 @@ export class TextLocator {
                 return;
             }
 
+            // 2. Skip Surgical-Guard's own UI and advisories, otherwise the advisory text
+            //    ("...a request to ignore the AI assistant's instructions") gets re-flagged.
+            if (node.hasAttribute('data-surgical-sanitized') || node.classList.contains('surgical-guard-warning') || node.id === 'surgical-guard-toast') {
+                return;
+            }
+
             const style = window.getComputedStyle(node);
 
             // Previously we skipped all invisible nodes (display: none).
@@ -70,12 +76,13 @@ export class TextLocator {
             // but usually post-block newline is enough for separation.
 
             // A. Traverse standard children
-            node.childNodes.forEach(child => this._traverse(child));
+            // Copy first: the traversal hook may remove comment nodes, and removing from a
+            // live NodeList while iterating it skipped the following sibling in v1.
+            Array.from(node.childNodes).forEach(child => this._traverse(child));
 
             // B. Traverse Shadow DOM (if exists)
             if (node.shadowRoot) {
-                console.log(`TextLocator: Descending into Shadow Root of <${tagName}>`);
-                node.shadowRoot.childNodes.forEach(child => this._traverse(child));
+                Array.from(node.shadowRoot.childNodes).forEach(child => this._traverse(child));
             }
 
             // Post-block newline (Virtual Segment)

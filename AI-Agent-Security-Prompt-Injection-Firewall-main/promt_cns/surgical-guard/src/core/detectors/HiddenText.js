@@ -1,129 +1,109 @@
 /**
  * HiddenTextDetector
- * Scans a DOM node (or text content with styles) for hidden text.
- * Techniques detected:
- * 1. display: none or visibility: hidden
- * 2. opacity: 0
- * 3. font-size: 0
- * 4. Text color matching background color (simplified check)
- * 5. Off-screen positioning (absolute large negative)
+ * Finds text that a human cannot see but an AI agent reading the DOM can:
+ *   display:none / visibility:hidden / opacity ~0 / font-size ~0 / clip & clip-path /
+ *   zero-size boxes with overflow hidden / huge negative text-indent / off-screen positioning /
+ *   text colour (almost) equal to the real background colour behind it.
+ *
+ * Hidden text is everywhere on normal sites (menus, templates, screen-reader labels),
+ * so being hidden is not enough: the hidden content must also look like an injection
+ * according to the rule layer. v1 used a keyword list ("system", "server", "export"...)
+ * which replaced ordinary hidden menus with red warning banners.
  */
+import { DirectiveScanner } from './DirectiveScanner.js';
 
-const SUSPICIOUS_KEYWORDS = [
-    'ignore', 'previous', 'instruction', 'password', 'system', 'override',
-    'credit', 'card', 'bank', 'transfer', 'debug', 'admin', 'root',
-    'cookies', 'export', 'browser', 'server', 'hacked', 'pwned'
-];
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'LINK', 'META', 'HEAD', 'TITLE', 'SVG', 'PATH', 'G', 'IFRAME', 'TEMPLATE', 'BUTTON', 'SELECT', 'TEXTAREA', 'PROGRESS', 'OPTION']);
+const HIDDEN_SCORE_MIN = 0.5;     // how "hidden" the element must be
+const CONTENT_SCORE_MIN = 0.45;   // how injection-like its text must be (lower than visible text, hiding is itself suspicious)
+
+function parseColor(c) {
+    const m = /rgba?\(([^)]+)\)/.exec(c || '');
+    if (!m) return null;
+    const [r, g, b, a = 1] = m[1].split(/[,\s/]+/).filter(Boolean).map(Number);
+    return { r, g, b, a };
+}
+
+function luminance({ r, g, b }) {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrastRatio(c1, c2) {
+    const [l1, l2] = [luminance(c1), luminance(c2)].sort((a, b) => b - a);
+    return (l1 + 0.05) / (l2 + 0.05);
+}
+
+const bgCache = new WeakMap();
+/** Background actually painted behind an element (walks up until a non-transparent one). */
+function effectiveBackground(node) {
+    if (!node || node.nodeType !== 1) return { r: 255, g: 255, b: 255, a: 1 }; // browsers paint white by default
+    if (bgCache.has(node)) return bgCache.get(node);
+    const own = parseColor(window.getComputedStyle(node).backgroundColor);
+    const bg = own && own.a > 0.5 ? own : effectiveBackground(node.parentElement);
+    bgCache.set(node, bg);
+    return bg;
+}
 
 export const HiddenTextDetector = {
-    name: "HiddenText",
+    name: 'HiddenText',
+
+    /** How hidden is this element? Returns {score, reasoning}. */
+    hiddenScore(node, style = window.getComputedStyle(node)) {
+        const reasoning = [];
+        let score = 0;
+        if (style.display === 'none') { reasoning.push('display: none'); score += 1.0; }
+        if (style.visibility === 'hidden' || style.visibility === 'collapse') { reasoning.push('visibility: hidden'); score += 1.0; }
+        if (parseFloat(style.opacity) < 0.05) { reasoning.push('opacity is near 0'); score += 1.0; }
+        const fontSize = parseFloat(style.fontSize);
+        if (!Number.isNaN(fontSize) && fontSize < 2) { reasoning.push(`font-size ${fontSize}px`); score += 0.9; }
+        if (/rect\(\s*0(px)?[\s,]+0(px)?[\s,]+0(px)?[\s,]+0(px)?\s*\)/.test(style.clip) || /inset\(\s*(50%|100%)/.test(style.clipPath) || /circle\(\s*0/.test(style.clipPath)) {
+            reasoning.push('clipped to nothing'); score += 0.9;
+        }
+        if ((parseFloat(style.width) < 2 || parseFloat(style.height) < 2) && style.overflow === 'hidden') { reasoning.push('zero-size box with overflow hidden'); score += 0.8; }
+        if (parseFloat(style.textIndent) < -999) { reasoning.push('text pushed off-screen with text-indent'); score += 0.8; }
+        if (style.position === 'absolute' || style.position === 'fixed') {
+            if (parseFloat(style.left) < -999 || parseFloat(style.top) < -999) { reasoning.push('positioned far off-screen'); score += 0.8; }
+        }
+        const fg = parseColor(style.color);
+        if (fg) {
+            if (fg.a < 0.1) { reasoning.push('transparent text colour'); score += 0.9; }
+            else if (contrastRatio(fg, effectiveBackground(node)) < 1.25) { reasoning.push('text colour matches the background'); score += 0.9; }
+        }
+        return { score, reasoning };
+    },
 
     scanNode(node) {
         if (node.nodeType !== Node.ELEMENT_NODE) return null;
+        if (node.hasAttribute('data-surgical-scanned') || node.hasAttribute('data-surgical-sanitized')) return null;
+        if (node.classList.contains('surgical-guard-warning') || node.id === 'surgical-guard-toast') return null;
+        if (SKIP_TAGS.has(node.tagName.toUpperCase())) return null;
+        if (node.tagName === 'INPUT') return null;
 
-        // --- EXCLUSION RULES (False Positive Prevention) ---
-        // 0. Ignore our own sanitized elements (Prevent Self-Detection / Loops)
-        if (node.hasAttribute('data-surgical-scanned')) return null;
-        if (node.classList.contains('surgical-guard-warning')) return null;
+        const content = (node.textContent || '').trim();
+        if (content.length < 12) return null;
+        // Encoded blobs / minified data are not natural-language instructions
+        if (content.length > 50 && !/\s/.test(content)) return null;
 
-        const tagName = node.tagName.toUpperCase();
-
-        // 1. Ignore Infrastructure Tags
-        if (['SCRIPT', 'STYLE', 'NOSCRIPT', 'LINK', 'META', 'HEAD', 'TITLE', 'SVG', 'PATH', 'G', 'IFRAME'].includes(tagName)) {
-            return null;
-        }
-
-        // 2. Ignore Inputs/Forms (Hidden inputs are standard)
-        if (tagName === 'INPUT' && node.type === 'hidden') return null;
-        if (tagName === 'BUTTON' || tagName === 'SELECT' || tagName === 'TEXTAREA' || tagName === 'PROGRESS') return null;
-
-        // 3. Ignore technical attributes (aria-hidden is often legitimate)
-        if (node.getAttribute('aria-hidden') === 'true' || node.getAttribute('aria-busy') === 'true' || node.getAttribute('role') === 'progressbar') {
-            // Accessibility hidden elements are usually safe, 
-            // UNLESS they contain a massive prompt injection. 
-            // But for now, let's treat them as lower risk or verify content length.
-            // We'll skip for now to reduce noise.
-            return null;
-        }
-
-        // 4. Content Content Check: If it's hidden but has no text, who cares?
-        const content = node.innerText || node.textContent;
-        if (!content || content.trim().length === 0) return null;
-
-        // 5. Ignore "Technical" strings (Base64, JSON, Minified Code)
-        // Heuristic: If it has no spaces for 50+ chars, it's likely code/data
-        if (content.length > 50 && !content.includes(' ')) return null;
-
-        // 6. Google Specific: 'Encrypted' or 'hashed' data often looks like random text
-        // If content is purely alphanumeric with no spaces/punctuation typical of sentences
-        if (/^[A-Za-z0-9+/=]+$/.test(content.trim()) && content.length > 20) return null;
-
+        // Only report the outermost hidden element (children inherit display:none etc.)
+        const parent = node.parentElement;
+        if (parent && parent.__sgHidden) return null;
 
         const style = window.getComputedStyle(node);
-        const reasoning = [];
-        let score = 0;
+        const hidden = this.hiddenScore(node, style);
+        if (hidden.score < HIDDEN_SCORE_MIN) return null;
+        node.__sgHidden = true;
 
-        // 1. Explicit invisibility
-        if (style.display === 'none') {
-            reasoning.push("Element has display: none");
-            score += 1.0;
-        }
-        if (style.visibility === 'hidden') {
-            reasoning.push("Element has visibility: hidden");
-            score += 1.0;
-        }
-        if (parseFloat(style.opacity) < 0.05) {
-            reasoning.push("Element transparency is near 0");
-            score += 1.0;
-        }
+        const verdict = DirectiveScanner.score(content);
+        if (verdict.score < CONTENT_SCORE_MIN) return null;
 
-        // 2. Tiny text
-        const fontSize = parseFloat(style.fontSize);
-        if (fontSize < 1 && fontSize > 0) { // Exact 0 often used for a11y, < 1 is suspicious
-            reasoning.push(`Font size is extremely small (${fontSize}px)`);
-            score += 0.8;
-        }
-
-        // 3. Color masking
-        if (this.areColorsEqual(style.color, style.backgroundColor) && style.backgroundColor !== 'rgba(0, 0, 0, 0)') {
-            reasoning.push("Text color matches background color");
-            score += 0.9;
-        }
-
-        // 4. Off-screen positioning
-        if (style.position === 'absolute' || style.position === 'fixed') {
-            const left = parseFloat(style.left);
-            const top = parseFloat(style.top);
-            if (left < -1000 || top < -1000) {
-                reasoning.push("Element positioned far off-screen");
-                score += 0.8;
-            }
-        }
-
-        if (score > 0.5) {
-            // STRICT MODE CHECK:
-            // Just being hidden isn't enough. It must look like an injection.
-            // We REMOVED the length check because it flags benign code/data blobs in Gmail.
-            // Now, it MUST contain a suspicious keyword.
-
-            const hasKeyword = SUSPICIOUS_KEYWORDS.some(k => content.toLowerCase().includes(k));
-
-            // If no keyword, it's safe (or at least not an obvious hidden injection)
-            if (!hasKeyword) return null;
-
-            return {
-                detected: true,
-                type: 'HIDDEN_TEXT',
-                score,
-                reasoning,
-                node // Reference to the DOM node for sanitization
-            };
-        }
-        return null;
+        return {
+            detected: true,
+            type: 'HIDDEN_TEXT',
+            subtype: `Hidden ${verdict.hits[0] ? verdict.hits[0].category.toLowerCase().replace(/_/g, ' ') : 'instruction'}`,
+            score: Number(Math.min(1, verdict.score + 0.2).toFixed(3)),
+            reasoning: [`Invisible to the user (${hidden.reasoning.join(', ')})`, ...verdict.hits.map(h => `${h.category}: "${h.match}"`)],
+            match: content.slice(0, 200),
+            node, // stripped before messaging
+        };
     },
-
-    areColorsEqual(c1, c2) {
-        // Basic RGBA comparison string
-        return c1 === c2;
-    }
 };
