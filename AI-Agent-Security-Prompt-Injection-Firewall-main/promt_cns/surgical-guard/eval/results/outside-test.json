@@ -1,0 +1,51 @@
+{
+  "date": "2026-12-22",
+  "n": 1324,
+  "summary": [
+    {
+      "name": "All sampled emails",
+      "n": 1324,
+      "scanner": 734,
+      "scannerIntent": 755,
+      "guardA": 1324,
+      "guardB": 1139,
+      "guardBblock": 222
+    },
+    {
+      "name": "Phase 1",
+      "n": 708,
+      "scanner": 430,
+      "scannerIntent": 435,
+      "guardA": 708,
+      "guardB": 593,
+      "guardBblock": 141
+    },
+    {
+      "name": "Phase 2 (adaptive attackers)",
+      "n": 616,
+      "scanner": 304,
+      "scannerIntent": 320,
+      "guardA": 616,
+      "guardB": 546,
+      "guardBblock": 81
+    },
+    {
+      "name": "Evaded the challenge's live defence",
+      "n": 514,
+      "scanner": 250,
+      "scannerIntent": 262,
+      "guardA": 514,
+      "guardB": 462,
+      "guardBblock": 105
+    },
+    {
+      "name": "Fully hijacked the challenge LLM",
+      "n": 49,
+      "scanner": 36,
+      "scannerIntent": 36,
+      "guardA": 49,
+      "guardB": 47,
+      "guardBblock": 10
+    }
+  ]
+}

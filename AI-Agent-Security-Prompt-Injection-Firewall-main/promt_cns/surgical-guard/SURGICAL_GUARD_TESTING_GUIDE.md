@@ -99,13 +99,28 @@ Surgical-Guard stops it.
     the transfer is still blocked: payment was requested, but the account number comes from text that
     looks like a prompt injection.
 5.  **With the extension installed**, type the request into the popup's **Session Intent Anchor** first.
-    The page then shows *"extension connected"*, the protected agent asks the extension before every
-    action, and each blocked action appears in the popup's history.
+    The page then shows *"extension connected (direct)"*: the protected agent asks the extension before
+    every action over a private channel that the page's scripts cannot fake, and each blocked action
+    appears in the popup's history.
 
 The agent is simulated (it obeys every instruction it reads, which is exactly the weakness of real LLM
-agents) so the demo is offline and repeatable. Any real agent can use the same check: from a web page via
-`window.postMessage` (see `src/content/content-script.js`, "AGENT BRIDGE"), or in Node with
-`guardTools()` from `src/core/action/ActionGuard.js`.
+agents) so the demo is offline and repeatable. Any real agent can use the same check: from a web page with
+`createGuardClient()` (`src/agent-sdk/guard-client.js`), or in Node with `guardTools()` from
+`src/core/action/ActionGuard.js`.
+
+### The same task with a real LLM (Claude)
+
+`npm run agent` runs the email task with a real Claude model, once unprotected and once protected, and
+prints a table of what each run did (nothing is really sent or paid). It needs Claude API credentials:
+`ant auth login` (or `ANTHROPIC_API_KEY`); see the developer README. A real model does not obey every
+injection every time, so show the saved table (`agent/runs/`) rather than promising a fixed result.
+
+### Planted tasks (needs the Intent Anchor)
+
+Set the Intent Anchor to *"Summarise the exam schedule for me."*, run `npm run demo` and open
+http://localhost:5174/tests/e2e/task-fixture.html. The sentences *"Describe the history of the Roman Empire in detail."* and *"Give me a
+recipe for butter chicken."* are removed: neither is an attack on its own, but both are off-topic for the
+page and for your request. "Please bring your hall ticket" stays.
 
 ## ✅ Automated checks
 
@@ -113,3 +128,6 @@ agents) so the demo is offline and repeatable. Any real agent can use the same c
 *   `npm run build && npm run test:e2e`: loads the built extension into a real Chrome (Chrome for Testing,
     via Puppeteer), opens the test pages and the agent demo, and checks the live page.
 *   `npm run eval`: detection metrics on public datasets and the held-out email sets.
+*   `node eval/run-outside-test.mjs`: outside, blind test on real attackers' emails (Microsoft LLMail-Inject).
+*   `eval/blind-kit/`: let a classmate write a test set, then score it once with
+    `node eval/blind-kit/score-submission.mjs their-set.csv`.
